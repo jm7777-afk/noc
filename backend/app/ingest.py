@@ -24,11 +24,18 @@ def detect_anomalies(values, dark=0):
     }
 
 
-async def load_hub(path: str | None = None):
+async def load_hub(
+    path: str | None = None,
+    project_id: str | None = None,
+    hub_data: dict | None = None,
+):
     default = Path(__file__).resolve().parents[2] / "data" / "hub-data.json"
     source_path = Path(path) if path else default
-    with source_path.open(encoding="utf-8") as file:
-        hub = json.load(file)
+    if hub_data is None:
+        with source_path.open(encoding="utf-8") as file:
+            hub = json.load(file)
+    else:
+        hub = hub_data
 
     source_node_ids = {
         item["id"]
@@ -41,14 +48,21 @@ async def load_hub(path: str | None = None):
         port_state_by_id = {}
         manual_nodes = []
         manual_edges = []
-        result = await db.execute(
-            select(Project)
-            .where(Project.name == "Hub Castillito", Project.hub_name == hub["hub_name"])
-            .order_by(Project.created_at.desc())
-            .limit(1)
-        )
+        project_query = select(Project)
+        if project_id:
+            project_query = project_query.where(Project.id == project_id)
+        else:
+            project_query = (
+                project_query
+                .where(Project.name == "Hub Castillito", Project.hub_name == hub["hub_name"])
+                .order_by(Project.created_at.desc())
+                .limit(1)
+            )
+        result = await db.execute(project_query)
         project = result.scalar_one_or_none()
         if project is None:
+            if project_id:
+                raise LookupError(f"Project not found: {project_id}")
             project = Project(
                 name="Hub Castillito",
                 hub_name=hub["hub_name"],

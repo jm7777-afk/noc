@@ -532,6 +532,27 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .footer-audit-button { padding: 3px 6px; border: 1px solid #2b4359; border-radius: 4px; background: transparent; color: #7894aa; cursor: pointer; font-size: 8px; white-space: nowrap; }
 .footer-audit-button:hover { border-color: #42637c; color: #a7dceb; }
 .import-history-modal { width: min(920px, 96vw); }
+.excel-import-modal { width: min(760px, 96vw); }
+.excel-import-content { display: grid; gap: 14px; max-height: min(600px, 68vh); overflow: auto; padding: 18px 20px; }
+.excel-import-content > p { margin: 0; color: #9cafc0; font-size: 11px; line-height: 1.7; }
+.excel-import-content code { color: #9dc9d8; font: 10px ui-monospace, Consolas, monospace; }
+.excel-import-destination { padding: 10px 12px; border: 1px solid #263d52; border-radius: 5px; background: rgba(15,30,46,.55); color: #8297aa; font-size: 10px; }
+.excel-import-destination strong { color: #cfe0eb; }
+.excel-import-form { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: 12px; }
+.excel-file-picker { display: grid; gap: 7px; color: #c5d3df; font-size: 10px; }
+.excel-file-picker input { width: 100%; padding: 8px; border: 1px solid #2a4054; border-radius: 5px; background: #0a1623; color: #b7c8d6; font-size: 10px; }
+.excel-file-picker small { color: #70869a; font-size: 9px; }
+.excel-import-analysis { display: grid; gap: 10px; padding: 13px; border: 1px solid #28465a; border-radius: 6px; background: rgba(10,25,38,.68); }
+.excel-import-summary { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 18px; margin: 0; }
+.excel-import-summary > div { display: grid; grid-template-columns: minmax(110px, .7fr) minmax(0, 1fr); gap: 8px; font-size: 10px; }
+.excel-import-summary dt { color: #8297aa; }
+.excel-import-summary dd { margin: 0; color: #d3e2ec; font-weight: 600; overflow-wrap: anywhere; }
+.excel-import-fingerprint { margin: 0; color: #688096; font: 8px ui-monospace, Consolas, monospace; overflow-wrap: anywhere; }
+.excel-import-warning { margin: 0; color: #e6b96f; font-size: 10px; line-height: 1.6; }
+.excel-import-analysis ul { display: grid; gap: 5px; max-height: 120px; overflow: auto; margin: 0; padding-left: 18px; color: #c9b18a; font: 9px ui-monospace, Consolas, monospace; }
+.excel-import-footer { gap: 12px; }
+.excel-import-footer > span { flex: 1; line-height: 1.5; }
+.excel-import-modal button:disabled { cursor: not-allowed; opacity: .48; }
 .import-history-content { display: grid; min-height: 180px; flex: 1; align-content: start; gap: 10px; overflow: auto; padding: 16px; }
 .import-history-empty { margin: 0; color: var(--muted); font-size: 11px; }
 .import-batch { padding: 13px; border: 1px solid var(--border); border-radius: 6px; background: rgba(15,30,46,.55); }
@@ -567,6 +588,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .topbar { padding-right: 18px; padding-left: 18px; }
   .filter-panel { width: 220px; min-width: 210px; flex-basis: 220px; }
   .inspector-panel { width: 270px; min-width: 250px; flex-basis: 270px; }
+}
+
+@media (max-width: 700px) {
+  .excel-import-form { grid-template-columns: 1fr; }
+  .excel-import-summary { grid-template-columns: 1fr; }
+  .excel-import-footer { align-items: flex-start; flex-direction: column; padding: 10px 16px; }
 }
 @media (max-width: 980px) {
   .primary-nav { gap: 13px; }

@@ -1,15 +1,20 @@
 import json
 import os
+import tempfile
 import uuid
 from pathlib import Path
+from xml.etree.ElementTree import ParseError
+from zipfile import BadZipFile
 
-from fastapi import FastAPI, Depends, HTTPException
+from fastapi import FastAPI, Depends, File, Form, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
+from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal, get_session, init_db
+from app.ingest import load_hub
 from app.schemas import (
     EdgeOut,
     NodeCreate,
@@ -27,8 +32,10 @@ from app.schemas import (
 from app import crud
 from app.models import Edge, ImportBatch, Node, Project
 from app.ports import list_node_ports
+from scripts.build_hub_data import parse_workbook
 
 app = FastAPI(title="FTTH NOC API", version="1.0.0")
+MAX_EXCEL_IMPORT_BYTES = 20 * 1024 * 1024
 
 frontend_origins = [
     origin.strip()
@@ -390,6 +397,103 @@ async def list_feeders(project_id: str, db: AsyncSession = Depends(get_session))
             return json.load(file)["enlaces_feeders"]
     except (OSError, KeyError, json.JSONDecodeError) as error:
         raise HTTPException(503, "Feeder inventory is unavailable") from error
+
+
+async def parse_excel_upload(file: UploadFile) -> dict:
+    file_name = (file.filename or "").replace("\\", "/").rsplit("/", 1)[-1].strip()
+    if not file_name.lower().endswith(".xlsx"):
+        raise HTTPException(415, "Selecciona un archivo Excel .xlsx")
+    try:
+        contents = await file.read(MAX_EXCEL_IMPORT_BYTES + 1)
+    finally:
+        await file.close()
+    if not contents:
+        raise HTTPException(422, "El archivo Excel está vacío")
+    if len(contents) > MAX_EXCEL_IMPORT_BYTES:
+        raise HTTPException(413, "El archivo supera el límite de 20 MB")
+
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "upload.xlsx"
+            path.write_bytes(contents)
+            return parse_workbook(path, file_name=file_name)
+    except (BadZipFile, InvalidFileException, IndexError, KeyError, OSError, ParseError, StopIteration, ValueError) as error:
+        raise HTTPException(422, f"No se pudo analizar el libro Excel: {error}") from error
+
+
+def imported_equipment_ids(hub: dict) -> set[str]:
+    return {
+        item["id"]
+        for layer in ("olts", "edfas", "chasis", "odfs")
+        for item in hub.get(layer, [])
+    }
+
+
+async def existing_equipment_ids(db: AsyncSession, project_id: str) -> tuple[set[str], set[str]]:
+    result = await db.execute(
+        select(Node.external_id, Node.meta).where(Node.project_id == project_id)
+    )
+    rows = result.all()
+    existing_ids = {external_id for external_id, _ in rows}
+    imported_ids = {
+        external_id
+        for external_id, meta in rows
+        if (meta or {}).get("origin", {}).get("sheet") != "Carga manual"
+    }
+    return existing_ids, imported_ids
+
+
+@app.post("/api/v1/imports/analyze")
+async def analyze_excel_import(
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "NOC not found")
+    hub = await parse_excel_upload(file)
+    existing_ids, imported_ids = await existing_equipment_ids(db, project_id)
+    incoming_ids = imported_equipment_ids(hub)
+    return {
+        "project_id": project_id,
+        "source_file": hub["source"]["file_name"],
+        "source_sha256": hub["source"]["sha256"],
+        "hub_name": project.hub_name,
+        "counts": hub["quality_report"]["counts"],
+        "equipment_total": len(incoming_ids),
+        "new_equipment": len(incoming_ids - existing_ids),
+        "updated_equipment": len(incoming_ids & existing_ids),
+        "removed_equipment": len(imported_ids - incoming_ids),
+        "unresolved_references": hub["quality_report"]["unresolved_references"],
+    }
+
+
+@app.post("/api/v1/imports/apply")
+async def apply_excel_import(
+    project_id: str = Form(...),
+    file: UploadFile = File(...),
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "NOC not found")
+    hub = await parse_excel_upload(file)
+    existing_ids, imported_ids = await existing_equipment_ids(db, project_id)
+    incoming_ids = imported_equipment_ids(hub)
+    try:
+        await load_hub(project_id=project_id, hub_data=hub)
+    except LookupError as error:
+        raise HTTPException(404, "NOC not found") from error
+    return {
+        "project_id": project_id,
+        "source_file": hub["source"]["file_name"],
+        "counts": hub["quality_report"]["counts"],
+        "added_equipment": len(incoming_ids - existing_ids),
+        "updated_equipment": len(incoming_ids & existing_ids),
+        "removed_equipment": len(imported_ids - incoming_ids),
+        "unresolved_references": hub["quality_report"]["unresolved_references"],
+    }
 
 
 @app.get("/api/v1/imports")

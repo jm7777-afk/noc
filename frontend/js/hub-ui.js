@@ -1,5 +1,7 @@
 import {
   PROJECT_ID,
+  analyzeExcelImport,
+  applyExcelImport,
   checkApi,
   createManualEdge,
   createNode as createProjectNode,
@@ -16,11 +18,11 @@ import {
   updatePort,
   updateNodeTechnical,
   updateProject,
-} from "./hub-api.js?v=20261210";
-import { buildGraph, filterGraph, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261210";
-import { renderGraph } from "./hub-render.js?v=20261210";
-import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261210";
-import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261210";
+} from "./hub-api.js?v=20261213";
+import { buildGraph, filterGraph, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261213";
+import { renderGraph } from "./hub-render.js?v=20261213";
+import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261213";
+import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261213";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -58,6 +60,13 @@ const els = {
   importModal: byId("import-history-view"),
   importHistoryContent: byId("import-history-content"),
   importHistoryCount: byId("import-history-count"),
+  excelImportModal: byId("excel-import-view"),
+  excelImportForm: byId("excel-import-form"),
+  excelImportFile: byId("excel-import-file"),
+  excelImportAnalysis: byId("excel-import-analysis"),
+  excelImportStatus: byId("excel-import-status"),
+  excelImportAnalyze: byId("btn-analyze-excel"),
+  excelImportApply: byId("btn-apply-excel-import"),
   deviceModal: byId("device-detail-view"),
   deviceModalPanel: document.querySelector(".device-detail-modal"),
   deviceExpand: byId("btn-device-expand"),
@@ -92,6 +101,7 @@ let viewMode = "physical";
 let searchTimer = null;
 let toastTimer = null;
 let importHistory = [];
+let excelImportPreview = null;
 let currentProjectId = localStorage.getItem("noc-project-id") || PROJECT_ID;
 let projects = [];
 let devicePorts = [];
@@ -865,6 +875,131 @@ function renderImportHistory() {
   els.importHistoryCount.textContent = `${importHistory.length} importaciones recientes · máximo 20`;
 }
 
+function renderExcelImportAnalysis(analysis) {
+  els.excelImportAnalysis.replaceChildren();
+  const summary = document.createElement("dl");
+  summary.className = "excel-import-summary";
+  const counts = analysis.counts || {};
+  for (const [label, value] of [
+    ["Archivo", analysis.source_file],
+    ["Equipos en el libro", analysis.equipment_total],
+    ["Nuevos", analysis.new_equipment],
+    ["Se actualizarán", analysis.updated_equipment],
+    ["Se quitarán", analysis.removed_equipment ?? 0],
+    ["Referencias sin resolver", analysis.unresolved_references?.length ?? 0],
+    ["Feeders", counts.feeders ?? 0],
+    ["OLT · EDFA · Chasis · ODF", `${counts.olts ?? 0} · ${counts.edfas ?? 0} · ${counts.chasis ?? 0} · ${counts.odfs ?? 0}`],
+  ]) {
+    const row = document.createElement("div");
+    const term = document.createElement("dt");
+    term.textContent = label;
+    const detail = document.createElement("dd");
+    detail.textContent = String(value ?? "—");
+    row.append(term, detail);
+    summary.appendChild(row);
+  }
+  const fingerprint = document.createElement("p");
+  fingerprint.className = "excel-import-fingerprint";
+  fingerprint.textContent = `SHA-256: ${analysis.source_sha256}`;
+  const synchronization = document.createElement("p");
+  synchronization.className = "excel-import-warning";
+  synchronization.textContent = "Al aplicar, los equipos importados que ya no estén en el libro se quitarán; las ediciones técnicas, puertos y enlaces manuales se conservan.";
+  els.excelImportAnalysis.append(summary, fingerprint, synchronization);
+
+  const unresolved = analysis.unresolved_references || [];
+  if (unresolved.length) {
+    const warning = document.createElement("p");
+    warning.className = "excel-import-warning";
+    warning.textContent = `${unresolved.length} referencias no pudieron resolverse; revisa estas celdas antes de aplicar:`;
+    const list = document.createElement("ul");
+    for (const reference of unresolved.slice(0, 12)) {
+      const item = document.createElement("li");
+      item.textContent = [
+        reference.sheet || "Hoja",
+        reference.cell || (reference.row ? `fila ${reference.row}` : ""),
+        reference.equipment || "",
+        reference.reference ? `→ ${reference.reference}` : "",
+      ].filter(Boolean).join(" · ");
+      list.appendChild(item);
+    }
+    els.excelImportAnalysis.append(warning, list);
+  }
+  els.excelImportAnalysis.classList.remove("hidden");
+}
+
+function resetExcelImport() {
+  excelImportPreview = null;
+  els.excelImportFile.value = "";
+  els.excelImportAnalyze.textContent = "Analizar libro";
+  els.excelImportApply.textContent = "Aplicar sincronización";
+  els.excelImportAnalysis.replaceChildren();
+  els.excelImportAnalysis.classList.add("hidden");
+  els.excelImportApply.disabled = true;
+  els.excelImportStatus.textContent = "La carga no modifica el inventario hasta confirmar.";
+}
+
+function setExcelImportBusy(busy) {
+  els.excelImportFile.disabled = busy;
+  els.excelImportAnalyze.disabled = busy;
+  els.excelImportApply.disabled = busy || !excelImportPreview;
+  els.excelImportAnalyze.textContent = busy ? "Procesando..." : "Analizar libro";
+  if (excelImportPreview) {
+    els.excelImportApply.textContent = busy ? "Aplicando..." : "Aplicar sincronización";
+  }
+}
+
+async function analyzeSelectedExcel(event) {
+  event.preventDefault();
+  const file = els.excelImportFile.files[0];
+  if (!file) {
+    els.excelImportStatus.textContent = "Selecciona un archivo .xlsx para analizar.";
+    return;
+  }
+  const projectId = currentProjectId;
+  setExcelImportBusy(true);
+  els.excelImportStatus.textContent = "Analizando hojas, equipos y referencias...";
+  try {
+    const analysis = await analyzeExcelImport(projectId, file);
+    if (projectId !== currentProjectId) {
+      throw new Error("Cambió el NOC activo durante el análisis. Vuelve a abrir la importación.");
+    }
+    excelImportPreview = { analysis, file, projectId };
+    renderExcelImportAnalysis(analysis);
+    els.excelImportStatus.textContent = "Análisis listo. Confirma la sincronización para aplicar los datos.";
+  } catch (error) {
+    excelImportPreview = null;
+    els.excelImportAnalysis.replaceChildren();
+    els.excelImportAnalysis.classList.add("hidden");
+    els.excelImportStatus.textContent = `No se pudo analizar: ${error.message}`;
+  } finally {
+    setExcelImportBusy(false);
+  }
+}
+
+async function applySelectedExcel() {
+  if (!excelImportPreview || excelImportPreview.projectId !== currentProjectId) {
+    els.excelImportStatus.textContent = "Analiza nuevamente el libro para el NOC activo.";
+    return;
+  }
+  const { file, projectId } = excelImportPreview;
+  setExcelImportBusy(true);
+  els.excelImportStatus.textContent = "Aplicando sincronización...";
+  try {
+    const result = await applyExcelImport(projectId, file);
+    els.excelImportModal.classList.add("hidden");
+    const refreshed = await loadData();
+    toast(
+      `Importación aplicada: ${result.added_equipment} equipos nuevos, ${result.updated_equipment} actualizados${refreshed ? "" : ". La vista requiere sincronización"}`,
+      6000,
+    );
+    resetExcelImport();
+  } catch (error) {
+    els.excelImportStatus.textContent = `No se pudo aplicar la importación: ${error.message}`;
+  } finally {
+    setExcelImportBusy(false);
+  }
+}
+
 function setLayer(layer) {
   els.layer.value = layer;
   render();
@@ -1059,6 +1194,22 @@ byId("btn-import-history").addEventListener("click", () => {
   renderImportHistory();
 });
 byId("btn-close-import-history").addEventListener("click", () => els.importModal.classList.add("hidden"));
+byId("btn-open-excel-import").addEventListener("click", () => {
+  resetExcelImport();
+  byId("excel-import-target").textContent =
+    projects.find(project => project.id === currentProjectId)?.name || "NOC activo";
+  els.excelImportModal.classList.remove("hidden");
+});
+byId("btn-close-excel-import").addEventListener("click", () => els.excelImportModal.classList.add("hidden"));
+els.excelImportForm.addEventListener("submit", analyzeSelectedExcel);
+els.excelImportFile.addEventListener("change", () => {
+  excelImportPreview = null;
+  els.excelImportAnalysis.replaceChildren();
+  els.excelImportAnalysis.classList.add("hidden");
+  els.excelImportApply.disabled = true;
+  els.excelImportStatus.textContent = "Analiza el libro antes de aplicar cambios.";
+});
+els.excelImportApply.addEventListener("click", applySelectedExcel);
 byId("btn-open-device-detail").addEventListener("click", openDeviceDetail);
 els.rackPreview.addEventListener("click", openDeviceDetail);
 els.rackPreview.addEventListener("keydown", event => {
@@ -1164,6 +1315,8 @@ document.addEventListener("keydown", event => {
       setDeviceExpanded(false);
     } else if (!els.nocSettings.classList.contains("hidden")) {
       els.nocSettings.classList.add("hidden");
+    } else if (!els.excelImportModal.classList.contains("hidden")) {
+      els.excelImportModal.classList.add("hidden");
     } else if (!els.importModal.classList.contains("hidden")) {
       els.importModal.classList.add("hidden");
     } else if (!els.rackModal.classList.contains("hidden")) {

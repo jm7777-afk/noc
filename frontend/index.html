@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#07111f" />
   <title>NOC FTTH | Consola de operaciones</title>
-  <link rel="stylesheet" href="css/app.css?v=20261210" />
+  <link rel="stylesheet" href="css/app.css?v=20261213" />
 </head>
 <body>
   <header class="topbar">
@@ -42,6 +42,7 @@
         <p>Vista digital de conectividad, equipos y distribución de fibra del hub.</p>
       </div>
       <div class="page-actions">
+        <button id="btn-open-excel-import" class="button button-primary"><span class="button-icon">↑</span> Importar Excel</button>
         <button id="btn-export-csv" class="button button-secondary"><span class="button-icon">↓</span> Exportar</button>
         <button id="btn-reload" class="button button-secondary"><span class="button-icon">↻</span> Sincronizar</button>
       </div>
@@ -274,6 +275,34 @@
     </div>
   </section>
 
+  <section id="excel-import-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="excel-import-title">
+    <div class="inventory-modal excel-import-modal">
+      <header class="inventory-header">
+        <div>
+          <span class="eyebrow">CARGA VALIDADA · NOC ACTIVO</span>
+          <h2 id="excel-import-title">Analizar e importar Excel</h2>
+        </div>
+        <button id="btn-close-excel-import" class="close-button" aria-label="Cerrar importación">×</button>
+      </header>
+      <div class="excel-import-content">
+        <p>Selecciona un libro <strong>.xlsx</strong> con las hojas <code>Hoja1</code>, <code>OLT</code>, <code>EDFAS</code>, <code>CHASIS</code> y <code>ODF</code>. Primero se validará y mostrará un resumen; nada cambia hasta que confirmes.</p>
+        <div class="excel-import-destination">Destino: <strong id="excel-import-target">NOC activo</strong></div>
+        <form id="excel-import-form" class="excel-import-form">
+          <label class="excel-file-picker">Archivo Excel
+            <input id="excel-import-file" name="file" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" required />
+            <small>Máximo 20 MB. No se guarda una copia temporal después del análisis.</small>
+          </label>
+          <button id="btn-analyze-excel" class="button button-primary" type="submit">Analizar libro</button>
+        </form>
+        <div id="excel-import-analysis" class="excel-import-analysis hidden" aria-live="polite"></div>
+      </div>
+      <footer class="inventory-footer excel-import-footer">
+        <span id="excel-import-status" role="status">La carga no modifica el inventario hasta confirmar.</span>
+        <button id="btn-apply-excel-import" class="button button-primary" type="button" disabled>Aplicar sincronización</button>
+      </footer>
+    </div>
+  </section>
+
   <section id="device-detail-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="device-detail-title">
     <div class="device-detail-modal">
       <header class="inventory-header">
@@ -396,6 +425,6 @@
   </section>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261210"></script>
+  <script type="module" src="js/hub-ui.js?v=20261213"></script>
 </body>
 </html>

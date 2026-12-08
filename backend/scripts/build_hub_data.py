@@ -2,6 +2,7 @@ import hashlib
 import json
 import re
 import sys
+from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -190,6 +191,8 @@ def parse_edfas(path: Path) -> list[dict]:
 
 def parse_olts(path: Path) -> list[dict]:
     df = pd.read_excel(path, sheet_name="OLT", header=None)
+    if df.empty or not len(df.columns):
+        return []
     headings = []
     for index, value in enumerate(df.iloc[:, 0]):
         match = re.fullmatch(r"OLT[- ](\d+)", text(value), re.IGNORECASE)
@@ -289,16 +292,18 @@ def validate_references(hub: dict) -> list[dict]:
     return unresolved
 
 
-def main():
-    default = (
-        Path(__file__).resolve().parents[2]
-        / "data"
-        / "Diagrama de conectorizacion FTTH_Hub_Castillito-4-5.xlsx"
-    )
-    path = Path(sys.argv[1]) if len(sys.argv) > 1 else default
-    if not path.exists():
-        raise SystemExit(f"No existe el archivo: {path}")
-
+def parse_workbook(path: Path, file_name: str | None = None) -> dict:
+    path = Path(path)
+    if not path.is_file():
+        raise FileNotFoundError(f"No existe el archivo: {path}")
+    expected_sheets = {"Hoja1", "ODF", "CHASIS", "EDFAS", "OLT"}
+    with pd.ExcelFile(path, engine="openpyxl") as workbook:
+        missing_sheets = sorted(expected_sheets - set(workbook.sheet_names))
+    if missing_sheets:
+        raise ValueError(f"Faltan las hojas requeridas: {', '.join(missing_sheets)}")
+    feeder_sheet = pd.read_excel(path, sheet_name="Hoja1", header=2)
+    if "FEEDER" not in {str(column).strip().upper() for column in feeder_sheet.columns}:
+        raise ValueError("La hoja Hoja1 debe incluir la columna FEEDER en la fila 3")
     hub = {
         "hub_name": "HUB CASTILLITO",
         "enlaces_feeders": parse_enlaces(path),
@@ -307,8 +312,22 @@ def main():
         "edfas": parse_edfas(path),
         "olts": parse_olts(path),
     }
+    if not any(hub[key] for key in ("olts", "edfas", "chasis", "odfs")):
+        raise ValueError("No se encontraron equipos para importar en el libro")
+    equipment_ids = [
+        item["id"]
+        for layer in ("olts", "edfas", "chasis", "odfs")
+        for item in hub[layer]
+    ]
+    duplicate_ids = sorted(
+        equipment_id
+        for equipment_id, count in Counter(equipment_ids).items()
+        if count > 1
+    )
+    if duplicate_ids:
+        raise ValueError(f"Hay identificadores de equipo repetidos: {', '.join(duplicate_ids)}")
     hub["source"] = {
-        "file_name": path.name,
+        "file_name": Path(file_name or path.name).name,
         "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
         "generated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
     }
@@ -322,6 +341,20 @@ def main():
         },
         "unresolved_references": validate_references(hub),
     }
+    return hub
+
+
+def main():
+    default = (
+        Path(__file__).resolve().parents[2]
+        / "data"
+        / "Diagrama de conectorizacion FTTH_Hub_Castillito-4-5.xlsx"
+    )
+    path = Path(sys.argv[1]) if len(sys.argv) > 1 else default
+    try:
+        hub = parse_workbook(path)
+    except (FileNotFoundError, ValueError) as error:
+        raise SystemExit(str(error)) from error
 
     out = path.parent / "hub-data.json"
     with out.open("w", encoding="utf-8") as file:

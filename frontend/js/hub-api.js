@@ -118,6 +118,20 @@ export function fetchImports(projectId) {
   return request(`/imports?project_id=${encodeURIComponent(projectId)}`);
 }
 
+export function analyzeExcelImport(projectId, file) {
+  const form = new FormData();
+  form.append("project_id", projectId);
+  form.append("file", file);
+  return request("/imports/analyze", { method: "POST", body: form });
+}
+
+export function applyExcelImport(projectId, file) {
+  const form = new FormData();
+  form.append("project_id", projectId);
+  form.append("file", file);
+  return request("/imports/apply", { method: "POST", body: form });
+}
+
 export async function checkApi() {
   const response = await fetch(`${API.replace("/api/v1", "")}/health`);
   if (!response.ok) throw new Error(`API ${response.status}`);

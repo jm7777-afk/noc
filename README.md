@@ -12,6 +12,7 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
 - Varios NOC con inventario independiente.
+- Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
 - API FastAPI y almacenamiento PostgreSQL o SQLite.
 
 Los cambios de puertos y enlaces manuales sobreviven a la resincronización de la fuente. Las relaciones
@@ -40,9 +41,15 @@ python serve.py
 Abre <http://localhost:5500>. La API está en <http://127.0.0.1:8000/docs>.
 Sin un inventario inicial, la API crea un perfil NOC vacío para comenzar.
 
-Para importar un libro compatible, colócalo localmente en la ubicación que espera
-`backend/scripts/build_hub_data.py` y ejecuta `python scripts\seed.py` desde `backend`.
-El Excel y el JSON resultante están excluidos de Git.
+Para importar desde la web, selecciona **Importar Excel**, analiza el archivo y confirma la sincronización
+en el NOC activo. Se admiten libros `.xlsx` de hasta 20 MB con las hojas `Hoja1`, `OLT`, `EDFAS`,
+`CHASIS` y `ODF`; `Hoja1` debe incluir `FEEDER` en su tercera fila. La vista previa muestra los equipos
+nuevos, los que se actualizarán y las referencias no resueltas. Al aplicar, se reemplaza el inventario
+importado de ese NOC y se conservan las ediciones técnicas, puertos y enlaces manuales. El archivo temporal
+se elimina al finalizar el análisis y el Excel no se guarda en Git.
+
+Como alternativa local para cargar el libro fuente predeterminado en el perfil `Hub Castillito`, ejecuta
+`python scripts\seed.py` desde `backend`.
 
 ## Despliegue en Render
 
