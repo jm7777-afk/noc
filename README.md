@@ -10,7 +10,7 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Menú de funciones agrupado para exploración, datos/auditoría y administración del NOC.
 - Los resultados de búsqueda resaltan equipos y enlaces del trazado completo; un recorrido numerado permite seleccionar cada equipo, avanzar o retroceder y revisar sus detalles.
 - Frontales SVG esquemáticos, con zoom independiente y desplazamiento para inspeccionar puertos.
-- Los conectores de los frontales son seleccionables: el sistema sigue únicamente enlaces registrados, resalta los tramos recorridos y solicita elegir cuando hay varias conexiones; los ODF marcan el límite cuando no existen circuitos de cliente.
+- Los conectores de los frontales son seleccionables en ambos sentidos: el sistema identifica entrada y salida por puerto en cada equipo, sigue únicamente enlaces registrados, resalta los tramos recorridos y solicita elegir cuando hay varias conexiones. Si la fuente no documenta el cruce interno entre interfaces de un equipo, se indica explícitamente; el ODF marca el límite si no hay circuitos de cliente.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.

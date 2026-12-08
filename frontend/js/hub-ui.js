@@ -84,6 +84,7 @@ const els = {
   deviceExpand: byId("btn-device-expand"),
   deviceTechnicalForm: byId("device-technical-form"),
   deviceDetailTitle: byId("device-detail-title"),
+  deviceRouteTrace: byId("device-route-trace"),
   deviceDetailRender: byId("device-detail-render"),
   deviceDetailSummary: byId("device-detail-summary"),
   devicePortList: byId("device-port-list"),
@@ -128,7 +129,12 @@ let devicePorts = [];
 let deviceZoom = 1;
 let pendingRouteSimulation = null;
 let activePortSearchKey = null;
-let frontRouteTraversal = { nodeIds: [], edgeIds: [] };
+let frontRouteTraversal = {
+  nodeIds: [],
+  edgeIds: [],
+  direction: "downstream",
+  activeEdgeId: null,
+};
 let frontRouteChoices = [];
 let frontRouteMessage = "";
 let routeSelectedPort = null;
@@ -169,7 +175,12 @@ function hasActiveFilters(activeFilters) {
 }
 
 function clearFrontRoute() {
-  frontRouteTraversal = { nodeIds: [], edgeIds: [] };
+  frontRouteTraversal = {
+    nodeIds: [],
+    edgeIds: [],
+    direction: "downstream",
+    activeEdgeId: null,
+  };
   frontRouteChoices = [];
   frontRouteMessage = "";
   routeSelectedPort = null;
@@ -219,6 +230,10 @@ function getPortSearchFocus() {
 function focusedPortForNode(node) {
   const focus = getPortSearchFocus();
   return focus?.node?.external_id === node.external_id ? focus.port : null;
+}
+
+function portSlug(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "port";
 }
 
 function updatePortSearchResult(focus) {
@@ -338,7 +353,7 @@ function detailSection(title, rows) {
   els.inspectorBody.appendChild(section);
 }
 
-function listSection(title, values, limit = 32) {
+function listSection(title, values, limit = 32, highlightedIndex = -1) {
   if (!values?.length) return;
   const section = document.createElement("section");
   section.className = "detail-section";
@@ -347,9 +362,9 @@ function listSection(title, values, limit = 32) {
   heading.textContent = `${title} · ${values.length}`;
   const list = document.createElement("div");
   list.className = "port-list";
-  for (const value of values.slice(0, limit)) {
+  for (const [index, value] of values.slice(0, limit).entries()) {
     const item = document.createElement("div");
-    item.className = "port-item";
+    item.className = `port-item${index === highlightedIndex ? " route-port-entry" : ""}`;
     item.textContent = Array.isArray(value) ? value.join(" · ") : String(value);
     list.appendChild(item);
   }
@@ -389,8 +404,14 @@ function frontPortMatchesEdge(node, edge, portKey, label) {
     return Boolean(com && edge.label.replace(/\s+/g, "").toLowerCase() === com.replace(/\s+/g, "").toLowerCase());
   }
   if (node.layer === "ODF") {
-    const reference = label.match(/\bS\d+:\d+\b/i)?.[0];
-    return Boolean(reference && edge.label.toLowerCase() === reference.toLowerCase());
+    const port = portKey.match(/^odf-r(\d+)-c(\d+)$/);
+    const cell = port
+      ? String(node.meta?.rows?.[Number(port[1]) - 1]?.[Number(port[2]) - 1] || "")
+      : label;
+    const source = cell.match(/\bCHASIS\s*(\d+).*?\b(S\d+:\d+)/i);
+    if (!source) return false;
+    return edge.from === `CHASIS ${source[1]}`
+      && edge.label.toLowerCase() === source[2].toLowerCase();
   }
   return false;
 }
@@ -400,6 +421,49 @@ function targetPortForEdge(edge, targetNode) {
   if (portKey) {
     const portLabel = edge.from === targetNode.external_id ? edge.from_port_label : edge.to_port_label;
     return { nodeId: targetNode.id, portKey, label: portLabel || portKey };
+  }
+
+  if (targetNode.layer === "OLT" && edge.from === targetNode.external_id) {
+    const ref = edge.label.match(/\bSLOT\s*(\d+).*?\bPON\s*(\d+)/i);
+    if (!ref) return null;
+    const matches = (targetNode.meta?.ports || []).filter(port => (
+      String(port.slot) === ref[1]
+      && String(port.port ?? port.pon) === ref[2]
+    ));
+    if (matches.length !== 1) return null;
+    const port = matches[0];
+    return {
+      nodeId: targetNode.id,
+      portKey: `olt-${portSlug(port.slot)}-${portSlug(port.pon)}-${portSlug(port.port)}`,
+      label: `Slot ${port.slot} · PON ${port.pon}:${port.port}`,
+    };
+  }
+
+  if (targetNode.layer === "EDFA" && edge.from === targetNode.external_id) {
+    const com = edge.label.match(/\bCOM\s*(\d+)\s*:\s*(\d+)/i);
+    if (!com) return null;
+    const portKey = `com-${com[1]}-${com[2]}`;
+    return (targetNode.meta?.coms || []).some(value => (
+      String(value).replace(/\s+/g, "").toLowerCase()
+      === `com${com[1]}:${com[2]}`.toLowerCase()
+    )) ? { nodeId: targetNode.id, portKey, label: `COM ${com[1]}:${com[2]}` } : null;
+  }
+
+  if (targetNode.layer === "EDFA" && edge.to === targetNode.external_id) {
+    const pon = edge.label.match(/\bSLOT\s*(\d+).*?\bPON\s*(\d+)/i);
+    if (!pon) return null;
+    const source = sourceGraph.byExternal.get(edge.from);
+    const matches = (targetNode.meta?.olts || []).filter(item => (
+      item.olt === edge.from
+      && String(item.slot) === pon[1]
+      && String(item.pon) === pon[2]
+    ));
+    if (matches.length !== 1) return null;
+    return {
+      nodeId: targetNode.id,
+      portKey: `pon-in-${pon[1]}-${pon[2]}`,
+      label: `${source?.external_id || edge.from} · entrada PON · slot ${pon[1]} · PON ${pon[2]}`,
+    };
   }
 
   if (targetNode.layer === "CHASIS" && edge.to === targetNode.external_id) {
@@ -414,6 +478,16 @@ function targetPortForEdge(edge, targetNode) {
         || input[3] !== com[2]) return [];
       return [{ portKey: `in-${index + 1}`, label: String(value) }];
     });
+    return matches.length === 1 ? { nodeId: targetNode.id, ...matches[0] } : null;
+  }
+
+  if (targetNode.layer === "CHASIS" && edge.from === targetNode.external_id) {
+    const reference = edge.label.match(/\bS\d+:\d+\b/i)?.[0];
+    const matches = (targetNode.meta?.outputs || []).flatMap((value, index) => (
+      String(value).toLowerCase() === reference?.toLowerCase()
+        ? [{ portKey: `ou-${index + 1}`, label: String(value) }]
+        : []
+    ));
     return matches.length === 1 ? { nodeId: targetNode.id, ...matches[0] } : null;
   }
 
@@ -437,23 +511,244 @@ function targetPortForEdge(edge, targetNode) {
   return null;
 }
 
+function edgePortLabel(node, edge, endpoint) {
+  if (!node) return edge.label || "Puerto sin etiqueta";
+  const isSource = endpoint === "from";
+  const key = isSource ? edge.from_port_key : edge.to_port_key;
+  const explicitLabel = isSource ? edge.from_port_label : edge.to_port_label;
+  if (explicitLabel) return explicitLabel;
+  if (key) {
+    const customPort = (node.meta?.custom_ports || []).find(port => port.port_key === key);
+    if (customPort) return node.meta?.port_overrides?.[key]?.alias || customPort.label;
+    if (node.layer === "CHASIS") {
+      const index = Number(key.match(/^(?:in|ou)-(\d+)$/i)?.[1]) - 1;
+      const values = key.startsWith("in-") ? node.meta?.inputs : node.meta?.outputs;
+      if (index >= 0 && values?.[index]) return values[index];
+    }
+    if (node.layer === "ODF") {
+      const port = key.match(/^odf-r(\d+)-c(\d+)$/);
+      if (port) {
+        const row = node.meta?.rows?.[Number(port[1]) - 1];
+        const value = row?.[Number(port[2]) - 1];
+        if (value) return `Fila ${port[1]} · puerto ${port[2]} · ${value}`;
+      }
+    }
+    return key;
+  }
+
+  if (isSource && node.layer === "OLT") {
+    const ref = edge.label.match(/\bSLOT\s*(\d+).*?\bPON\s*(\d+)/i);
+    if (ref) {
+      const port = (node.meta?.ports || []).find(item => (
+        String(item.slot) === ref[1]
+        && String(item.port ?? item.pon) === ref[2]
+      ));
+      if (port) return `Slot ${port.slot} · PON ${port.pon}:${port.port}`;
+    }
+  }
+  if (!isSource && node.layer === "EDFA") {
+    const ref = edge.label.match(/\bSLOT\s*(\d+).*?\bPON\s*(\d+)/i);
+    if (ref) return `Entrada PON · slot ${ref[1]} · PON ${ref[2]}`;
+  }
+  if (!isSource && node.layer === "CHASIS") {
+    const ref = edge.label.match(/\bCOM\s*\d+\s*:\s*\d+\b/i)?.[0];
+    if (ref) {
+      const inputIndex = (node.meta?.inputs || []).findIndex(value => (
+        value.replace(/\s+/g, "").toLowerCase()
+        === `${edge.from}${ref}`.replace(/\s+/g, "").toLowerCase()
+      ));
+      if (inputIndex >= 0) return `Entrada ${inputIndex + 1} · ${edge.from} ${ref}`;
+    }
+  }
+  if (!isSource && node.layer === "ODF") {
+    const ref = edge.label.match(/\bS\d+:\d+\b/i)?.[0];
+    const splitter = edge.from.match(/\d+$/)?.[0];
+    if (ref && splitter) {
+      for (const [rowIndex, row] of (node.meta?.rows || []).entries()) {
+        const columnIndex = row.findIndex(value => {
+          const match = String(value).match(/\bCHASIS\s*(\d+).*?\b(S\d+:\d+)/i);
+          return match
+            && match[1] === splitter
+            && match[2].toLowerCase() === ref.toLowerCase();
+        });
+        if (columnIndex >= 0) {
+          return `Fila ${rowIndex + 1} · puerto ${columnIndex + 1} · ${ref}`;
+        }
+      }
+    }
+  }
+  return edge.label || "Puerto sin etiqueta";
+}
+
+function routePortCaption(node, edge, endpoint) {
+  const peerId = endpoint === "from" ? edge.to : edge.from;
+  const peer = sourceGraph.byExternal.get(peerId);
+  return `${edgePortLabel(node, edge, endpoint)}${peer ? ` · ${peer.external_id}` : ""}`;
+}
+
+function renderRoutePortTrace(node) {
+  let nodeIds = frontRouteTraversal.nodeIds;
+  let edgeIds = frontRouteTraversal.edgeIds;
+  let searchEdges = [];
+  const focus = getPortSearchFocus();
+  if (!nodeIds.length && focus?.node?.external_id === node.external_id && focus.port) {
+    nodeIds = [node.external_id];
+    searchEdges = sourceGraph.edges.filter(edge => frontPortMatchesEdge(
+      node,
+      edge,
+      `olt-${portSlug(focus.port.slot)}-${portSlug(focus.port.pon)}-${portSlug(focus.port.port)}`,
+      `Slot ${focus.port.slot} · PON ${focus.port.pon}:${focus.port.port}`,
+    ));
+  }
+  if (!nodeIds.length || nodeIds[nodeIds.length - 1] !== node.external_id) return null;
+
+  const section = document.createElement("section");
+  section.className = "route-port-trace";
+  const heading = document.createElement("strong");
+  heading.textContent = "ENTRADA / SALIDA POR EQUIPO";
+  section.appendChild(heading);
+  const tracingUpstream = frontRouteTraversal.direction === "upstream";
+  const activeEdge = frontRouteTraversal.activeEdgeId
+    ? sourceGraph.edges.find(edge => edge.id === frontRouteTraversal.activeEdgeId)
+    : null;
+  const availableEdges = searchEdges.length
+    ? searchEdges
+    : sourceGraph.edges.filter(edge => (
+      tracingUpstream ? edge.to === node.external_id : edge.from === node.external_id
+    ));
+
+  for (const [index, nodeId] of nodeIds.entries()) {
+    const routeNode = sourceGraph.byExternal.get(nodeId);
+    if (!routeNode) continue;
+    const adjacentEdges = [
+      index ? sourceGraph.edges.find(edge => edge.id === edgeIds[index - 1]) : null,
+      index < edgeIds.length ? sourceGraph.edges.find(edge => edge.id === edgeIds[index]) : null,
+    ].filter(Boolean);
+    const isCurrentNode = nodeId === node.external_id;
+    const reverseEntry = isCurrentNode && tracingUpstream && activeEdge?.from === nodeId
+      ? activeEdge
+      : null;
+    const entry = reverseEntry || adjacentEdges.find(edge => edge.to === nodeId);
+    const exit = isCurrentNode && tracingUpstream
+      ? index ? sourceGraph.edges.find(edge => edge.id === edgeIds[index - 1]) : null
+      : adjacentEdges.find(edge => edge.from === nodeId);
+    const card = document.createElement("div");
+    card.className = `route-hop${nodeId === node.external_id ? " current" : ""}`;
+    const title = document.createElement("span");
+    title.className = "route-hop-device";
+    title.textContent = routeNode.external_id;
+    const ports = document.createElement("div");
+    ports.className = "route-hop-ports";
+    const entryRow = document.createElement("span");
+    entryRow.append("ENTRA · ");
+    entryRow.append(entry
+      ? reverseEntry
+        ? `${routePortCaption(routeNode, entry, "from")} ← ${edgePortLabel(sourceGraph.byExternal.get(entry.to), entry, "to")}`
+        : `${routePortCaption(routeNode, entry, "to")} ← ${edgePortLabel(sourceGraph.byExternal.get(entry.from), entry, "from")}`
+      : index === 0 && !tracingUpstream
+        ? "Origen de la búsqueda"
+        : nodeId === node.external_id && tracingUpstream && availableEdges.length
+          ? "Elige una entrada conectada abajo"
+          : "Entrada no documentada en el tramo recorrido");
+    const exitRow = document.createElement("span");
+    exitRow.append("SALE · ");
+    const pendingOutputs = nodeId === node.external_id
+      && !exit
+      && availableEdges.length > 0;
+    exitRow.append(exit
+      ? tracingUpstream && isCurrentNode
+        ? `${routePortCaption(routeNode, exit, "to")} → ${edgePortLabel(sourceGraph.byExternal.get(exit.from), exit, "from")}`
+        : `${routePortCaption(routeNode, exit, "from")} → ${edgePortLabel(sourceGraph.byExternal.get(exit.to), exit, "to")}`
+      : routeNode.layer === "ODF"
+        ? "Extremo del trazado conocido"
+        : tracingUpstream && routeNode.layer === "OLT"
+          ? "Origen del trazado conocido"
+        : pendingOutputs
+          ? tracingUpstream ? "Tramo anterior disponible abajo" : "Elige la salida conectada abajo"
+          : "Selecciona un puerto enlazado para continuar");
+    ports.append(entryRow, exitRow);
+    if ((entry && exit) || (nodeId === node.external_id && (entry || exit) && availableEdges.length)) {
+      const note = document.createElement("small");
+      note.className = "route-hop-note";
+      note.textContent = "El inventario identifica los enlaces externos, pero no confirma el cruce interno entre puertos.";
+      ports.appendChild(note);
+    }
+    card.append(title, ports);
+    section.appendChild(card);
+  }
+
+  if (!edgeIds.length && searchEdges.length) {
+    const options = document.createElement("div");
+    options.className = "route-trace-choices";
+    for (const edge of searchEdges) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "route-edge-choice";
+      const destination = sourceGraph.byExternal.get(edge.to);
+      button.textContent = `SALE · ${routePortCaption(node, edge, "from")} → ${edgePortLabel(destination, edge, "to")}`;
+      button.addEventListener("click", () => followFrontEdge(edge, node));
+      options.appendChild(button);
+    }
+    section.appendChild(options);
+  } else if (!exitForRouteNode(node.external_id, edgeIds) && node.layer !== "ODF" && !frontRouteChoices.length) {
+    if (availableEdges.length) {
+      const options = document.createElement("div");
+      options.className = "route-trace-choices";
+      for (const edge of availableEdges) {
+        const peer = sourceGraph.byExternal.get(tracingUpstream ? edge.from : edge.to);
+        const button = document.createElement("button");
+        button.type = "button";
+        button.className = "route-edge-choice";
+        button.textContent = tracingUpstream
+          ? `ENTRA · ${routePortCaption(node, edge, "to")} ← ${edgePortLabel(peer, edge, "from")}`
+          : `SALE · ${routePortCaption(node, edge, "from")} → ${edgePortLabel(peer, edge, "to")}`;
+        button.addEventListener("click", () => followFrontEdge(edge, node));
+        options.appendChild(button);
+      }
+      section.appendChild(options);
+    }
+  }
+  return section;
+}
+
+function exitForRouteNode(nodeId, edgeIds) {
+  const nodeIndex = frontRouteTraversal.nodeIds.lastIndexOf(nodeId);
+  return nodeIndex >= 0 && nodeIndex < edgeIds.length;
+}
+
 function followFrontEdge(edge, node) {
   const nextId = edge.from === node.external_id ? edge.to : edge.from;
   const nextNode = sourceGraph.byExternal.get(nextId);
   if (!nextNode) return;
+  const direction = edge.from === node.external_id ? "downstream" : "upstream";
 
   if (!visibleGraph.byExternal.has(nextId)) {
     els.layer.value = "";
     els.feeder.value = "";
     els.anomaly.value = "";
   }
-  if (frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] !== node.external_id) {
-    frontRouteTraversal = { nodeIds: [node.external_id], edgeIds: [] };
+  const currentIndex = frontRouteTraversal.nodeIds.lastIndexOf(node.external_id);
+  const previousIndex = frontRouteTraversal.nodeIds.lastIndexOf(nextId);
+  if (
+    currentIndex > 0
+    && previousIndex === currentIndex - 1
+    && frontRouteTraversal.edgeIds[previousIndex] === edge.id
+  ) {
+    frontRouteTraversal.nodeIds = frontRouteTraversal.nodeIds.slice(0, previousIndex + 1);
+    frontRouteTraversal.edgeIds = frontRouteTraversal.edgeIds.slice(0, previousIndex);
+    frontRouteTraversal.direction = direction;
+  } else {
+    if (previousIndex >= 0 || currentIndex !== frontRouteTraversal.nodeIds.length - 1) {
+      frontRouteTraversal = { nodeIds: [node.external_id], edgeIds: [], direction };
+    } else if (currentIndex < 0) {
+      frontRouteTraversal = { nodeIds: [node.external_id], edgeIds: [], direction };
+    }
+    frontRouteTraversal.edgeIds.push(edge.id);
+    frontRouteTraversal.nodeIds.push(nextId);
   }
-  frontRouteTraversal.edgeIds.push(edge.id);
-  frontRouteTraversal.nodeIds.push(nextId);
   frontRouteChoices = [];
   frontRouteMessage = "";
+  frontRouteTraversal.activeEdgeId = edge.id;
   routeSelectedPort = targetPortForEdge(edge, nextNode);
   selectedNodeId = nextId;
   render();
@@ -463,12 +758,6 @@ function followFrontEdge(edge, node) {
 function handleFrontPortSelect({ nodeId, portKey, label }) {
   const node = sourceGraph?.byExternal.get(nodeId);
   if (!node) return;
-  if (node.layer === "ODF") {
-    frontRouteMessage = `Fin del trazado topológico conocido en ${node.external_id}${node.feeders?.length ? ` · feeders: ${node.feeders.join(", ")}` : ""}. No hay clientes/circuitos asociados en los datos actuales.`;
-    frontRouteChoices = [];
-    showRoute(node);
-    return;
-  }
 
   const matches = sourceGraph.edges.filter(edge => (
     frontPortMatchesEdge(node, edge, portKey, label)
@@ -477,7 +766,9 @@ function handleFrontPortSelect({ nodeId, portKey, label }) {
   const candidates = outgoing.length ? outgoing : matches;
   if (!candidates.length) {
     frontRouteChoices = [];
-    frontRouteMessage = `No hay un enlace de salida asociado a ${label}. Revisa la referencia del Excel o registra un enlace manual; no se inferirá el siguiente equipo.`;
+    frontRouteMessage = node.layer === "ODF"
+      ? `Fin del trazado conocido en ${node.external_id} · ${label}. No hay conexión posterior ni circuitos de cliente asociados.`
+      : `No hay un enlace de salida asociado a ${label}. Revisa la referencia del Excel o registra un enlace manual; no se inferirá el siguiente equipo.`;
     showRoute(node);
     return;
   }
@@ -485,11 +776,14 @@ function handleFrontPortSelect({ nodeId, portKey, label }) {
     followFrontEdge(candidates[0], node);
     return;
   }
+  const continuingTraversal = frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] === node.external_id;
   frontRouteTraversal = {
-    nodeIds: frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] === node.external_id
+    nodeIds: continuingTraversal
       ? frontRouteTraversal.nodeIds
       : [node.external_id],
-    edgeIds: frontRouteTraversal.edgeIds,
+    edgeIds: continuingTraversal ? frontRouteTraversal.edgeIds : [],
+    direction: candidates[0].from === node.external_id ? "downstream" : "upstream",
+    activeEdgeId: continuingTraversal ? frontRouteTraversal.activeEdgeId : null,
   };
   frontRouteChoices = candidates;
   frontRouteMessage = `${label} tiene varias conexiones registradas. Elige el siguiente tramo para continuar.`;
@@ -573,9 +867,14 @@ function showInspector(node) {
       ["Referencias PON", (meta.olts || []).length],
     ]);
     listSection("Puertos COM", meta.coms, 32);
+    const activePonInput = routeSelectedPort?.nodeId === node.id
+      ? (meta.olts || []).findIndex(item => (
+        routeSelectedPort.portKey === `pon-in-${item.slot}-${item.pon}`
+      ))
+      : -1;
     listSection("Entradas OLT", meta.olts?.map(item => (
       `${item.olt} · slot ${item.slot} · PON ${item.pon}${item.source_cell ? ` · ${origin.sheet}!${item.source_cell}` : ""}`
-    )), 32);
+    )), 32, activePonInput);
   } else if (node.layer === "CHASIS") {
     detailSection("Splitter", [
       ["Relación", meta.ratio || "—"],
@@ -606,6 +905,7 @@ function showRoute(node) {
   caption.textContent = "RUTA DE SEÑAL";
   const text = document.createElement("p");
   if (!node) {
+    els.deviceRouteTrace.replaceChildren();
     text.textContent = "Selecciona un nodo del diagrama para mostrar su trazabilidad.";
     els.route.append(caption, text);
     return;
@@ -648,13 +948,19 @@ function showRoute(node) {
     text.appendChild(suffix);
   }
   els.route.append(caption, text);
+  const portTrace = renderRoutePortTrace(node);
+  els.deviceRouteTrace.replaceChildren();
+  if (portTrace) {
+    els.route.appendChild(portTrace);
+    els.deviceRouteTrace.appendChild(renderRoutePortTrace(node));
+  }
 
-  if (node.layer === "ODF" && !downstream) {
+  if (node.layer === "ODF" && !downstream && !frontRouteMessage) {
     const endpoint = document.createElement("p");
     endpoint.className = "route-feedback";
     endpoint.textContent = `Extremo del trazado conocido en ${node.external_id}${node.feeders?.length ? ` · feeders: ${node.feeders.join(", ")}` : ""}. No hay circuitos de cliente asociados en los datos actuales.`;
     els.route.appendChild(endpoint);
-  } else if (node.layer !== "ODF" && !frontRouteMessage && !frontRouteChoices.length) {
+  } else if (node.layer !== "ODF" && !frontRouteMessage && !frontRouteChoices.length && !portTrace) {
     const instruction = document.createElement("p");
     instruction.className = "route-feedback";
     instruction.textContent = "Selecciona un conector de salida en el frontal para seguir el siguiente tramo confirmado en la topología.";

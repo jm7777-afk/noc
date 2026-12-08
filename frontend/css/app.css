@@ -412,6 +412,16 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .route-edge-choices > strong { color: #e4c47f; font-size: 9px; font-weight: 600; }
 .route-edge-choice { padding: 6px 8px; border: 1px solid #66563a; border-radius: 4px; background: rgba(99,76,37,.2); color: #f0d7a2; cursor: pointer; font-size: 9px; text-align: left; }
 .route-edge-choice:hover, .route-edge-choice:focus-visible { border-color: #c8a556; background: rgba(99,76,37,.38); }
+.route-port-trace { display: grid; gap: 6px; margin-top: 10px; }
+.route-port-trace > strong { color: #e4c47f; font-size: 8px; letter-spacing: .08em; }
+.route-hop { display: grid; gap: 5px; padding: 7px; border: 1px solid #293e51; border-radius: 4px; background: rgba(8,21,34,.72); }
+.route-hop.current { border-color: #467e8b; background: rgba(28,66,79,.24); }
+.route-hop-device { color: #8bdced; font-size: 9px; font-weight: 700; }
+.route-hop-ports { display: grid; gap: 4px; color: #a9bac8; font-size: 8px; line-height: 1.5; overflow-wrap: anywhere; }
+.route-hop-note { color: #c9aa68; font-size: 7px; line-height: 1.45; }
+.route-trace-choices { display: grid; max-height: 190px; gap: 4px; overflow-y: auto; padding-right: 2px; }
+.route-port-entry { border-left: 2px solid #f0c36b; background: rgba(99,76,37,.23); color: #f0d7a2; }
+.device-route-trace { margin-top: 12px; }
 .route-step { color: #8bdced; }
 .route-arrow { padding: 0 4px; color: #526b80; }
 .inspector-body { display: grid; align-content: start; gap: 10px; padding: 13px; }
