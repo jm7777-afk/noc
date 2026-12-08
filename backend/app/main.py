@@ -1,0 +1,432 @@
+import json
+import os
+import uuid
+from pathlib import Path
+
+from fastapi import FastAPI, Depends, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.db import SessionLocal, get_session, init_db
+from app.schemas import (
+    EdgeOut,
+    NodeCreate,
+    NodeOut,
+    NodePortCreate,
+    NodePortUpdate,
+    NodeTechnicalUpdate,
+    ManualEdgeCreate,
+    ProjectCreate,
+    ProjectOut,
+    ProjectUpdate,
+    SimulationIn,
+    SimulationOut,
+)
+from app import crud
+from app.models import Edge, ImportBatch, Node, Project
+from app.ports import list_node_ports
+
+app = FastAPI(title="FTTH NOC API", version="1.0.0")
+
+frontend_origins = [
+    origin.strip()
+    for origin in os.getenv(
+        "FRONTEND_ORIGINS",
+        "http://localhost:5500,http://127.0.0.1:5500",
+    ).split(",")
+    if origin.strip()
+]
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=frontend_origins,
+    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_headers=["Content-Type"],
+)
+
+
+@app.on_event("startup")
+async def _startup():
+    await init_db()
+    async with SessionLocal() as db:
+        result = await db.execute(select(Project.id).limit(1))
+        if result.scalar_one_or_none() is None:
+            db.add(Project(
+                name="NOC FTTH",
+                hub_name="Hub principal",
+                config={"location": "", "timezone": "UTC", "feeders": []},
+            ))
+            await db.commit()
+
+
+@app.get("/health")
+async def health():
+    return {"status": "ok"}
+
+
+@app.get("/api/v1/projects/{project_id}", response_model=ProjectOut)
+async def get_project(project_id: str, db: AsyncSession = Depends(get_session)):
+    p = await crud.get_project(db, project_id)
+    if not p: raise HTTPException(404, "Project not found")
+    return p
+
+
+@app.get("/api/v1/projects", response_model=list[ProjectOut])
+async def list_projects(db: AsyncSession = Depends(get_session)):
+    return await crud.list_projects(db)
+
+
+@app.post("/api/v1/projects", response_model=ProjectOut, status_code=201)
+async def create_project(payload: ProjectCreate, db: AsyncSession = Depends(get_session)):
+    name = payload.name.strip()
+    hub_name = payload.hub_name.strip()
+    if not name or not hub_name:
+        raise HTTPException(422, "NOC name and hub name are required")
+    project = Project(
+        name=name,
+        hub_name=hub_name,
+        config={
+            "location": payload.location.strip(),
+            "timezone": payload.timezone.strip() or "America/Caracas",
+            "feeders": [],
+        },
+    )
+    db.add(project)
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+@app.patch("/api/v1/projects/{project_id}", response_model=ProjectOut)
+async def update_project(
+    project_id: str,
+    payload: ProjectUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    changes = payload.model_dump(exclude_unset=True)
+    config = dict(project.config or {})
+    for key in ("name", "hub_name"):
+        if key in changes:
+            value = changes.pop(key).strip()
+            if not value:
+                raise HTTPException(422, f"{key} cannot be empty")
+            setattr(project, key, value)
+    for key, value in changes.items():
+        config[key] = value.strip() if value is not None else ""
+    project.config = config
+    await db.commit()
+    await db.refresh(project)
+    return project
+
+
+@app.get("/api/v1/nodes", response_model=list[NodeOut])
+async def list_nodes(project_id: str, layer: str | None = None,
+                     q: str | None = None, db: AsyncSession = Depends(get_session)):
+    return await crud.list_nodes(db, project_id, layer=layer, q=q)
+
+
+@app.post("/api/v1/nodes", response_model=NodeOut, status_code=201)
+async def create_node(payload: NodeCreate, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, payload.project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    external_id = payload.external_id.strip()
+    if not external_id:
+        raise HTTPException(422, "Equipment ID cannot be empty")
+    duplicate = await db.execute(
+        select(Node.id).where(
+            Node.project_id == payload.project_id,
+            Node.external_id == external_id,
+        )
+    )
+    if duplicate.scalar_one_or_none():
+        raise HTTPException(409, "Equipment ID already exists in this NOC")
+    layer_meta = {
+        "OLT": {"slots": [], "ports": []},
+        "EDFA": {"coms": [], "olts": [], "rows": []},
+        "CHASIS": {"ratio": "", "inputs": [], "input_cells": [], "outputs": [], "output_cells": []},
+        "ODF": {"rows": [], "row_cells": []},
+    }
+    technical = payload.technical.model_dump()
+    label = (payload.label or "").strip() or external_id
+    feeders = sorted({feeder.strip() for feeder in payload.feeders if feeder.strip()})
+    node = Node(
+        id=str(uuid.uuid4()),
+        project_id=payload.project_id,
+        external_id=external_id,
+        layer=payload.layer,
+        label=label,
+        feeders=feeders,
+        anomalies={},
+        meta={
+            **layer_meta[payload.layer],
+            "origin": {"sheet": "Carga manual", "row": None, "cell": None},
+            "technical": technical,
+        },
+        search_blob=" ".join(
+            [external_id, label, *feeders, *[value or "" for value in technical.values()]]
+        ).lower(),
+    )
+    db.add(node)
+    await db.commit()
+    await db.refresh(node)
+    return node
+
+
+@app.get("/api/v1/nodes/{node_id}", response_model=NodeOut)
+async def get_node(node_id: str, db: AsyncSession = Depends(get_session)):
+    node = await crud.get_node(db, node_id)
+    if not node: raise HTTPException(404, "Node not found")
+    return node
+
+
+@app.patch("/api/v1/nodes/{node_id}/technical", response_model=NodeOut)
+async def update_node_technical(
+    node_id: str,
+    project_id: str,
+    payload: NodeTechnicalUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    technical = dict((node.meta or {}).get("technical") or {})
+    technical.update({
+        key: value.strip() if value is not None else None
+        for key, value in payload.model_dump(exclude_unset=True).items()
+    })
+    node.meta = {**(node.meta or {}), "technical": technical}
+    node.search_blob = " ".join(
+        [
+            node.external_id,
+            node.label,
+            *(node.feeders or []),
+            json.dumps(node.meta, ensure_ascii=False),
+        ]
+    ).lower()
+    await db.commit()
+    await db.refresh(node)
+    return node
+
+
+@app.get("/api/v1/nodes/{node_id}/ports")
+async def get_node_ports(node_id: str, project_id: str, db: AsyncSession = Depends(get_session)):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    return list_node_ports(node)
+
+
+@app.post("/api/v1/nodes/{node_id}/ports", status_code=201)
+async def create_node_port(
+    node_id: str,
+    project_id: str,
+    payload: NodePortCreate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    label = payload.label.strip()
+    if not label:
+        raise HTTPException(422, "Port label cannot be empty")
+    port_key = f"custom-{uuid.uuid4().hex}"
+    meta = dict(node.meta or {})
+    custom_ports = list(meta.get("custom_ports", []))
+    custom_ports.append({"port_key": port_key, "label": label})
+    meta["custom_ports"] = custom_ports
+    node.meta = meta
+    await db.commit()
+    return next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+
+
+@app.patch("/api/v1/nodes/{node_id}/ports/{port_key}")
+async def update_node_port(
+    node_id: str,
+    port_key: str,
+    project_id: str,
+    payload: NodePortUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    if not any(port["port_key"] == port_key for port in list_node_ports(node)):
+        raise HTTPException(404, "Port not found on this equipment")
+    if payload.buffer is not None and node.layer != "ODF":
+        raise HTTPException(422, "Buffer colors can only be assigned to ODF ports")
+    meta = dict(node.meta or {})
+    overrides = dict(meta.get("port_overrides", {}))
+    override = payload.model_dump()
+    override["alias"] = override["alias"].strip()
+    override["notes"] = override["notes"].strip()
+    overrides[port_key] = override
+    meta["port_overrides"] = overrides
+    node.meta = meta
+    await db.commit()
+    return next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+
+
+@app.delete("/api/v1/nodes/{node_id}/ports/{port_key}", status_code=204)
+async def delete_node_port(
+    node_id: str,
+    port_key: str,
+    project_id: str,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    meta = dict(node.meta or {})
+    custom_ports = list(meta.get("custom_ports", []))
+    if not any(port["port_key"] == port_key for port in custom_ports):
+        raise HTTPException(404, "Only manually-added ports can be removed")
+    linked = await db.execute(select(Edge.id).where(
+        ((Edge.from_node == node.id) & (Edge.from_port_key == port_key))
+        | ((Edge.to_node == node.id) & (Edge.to_port_key == port_key))
+    ))
+    if linked.first():
+        raise HTTPException(409, "Remove manual links using this port first")
+    meta["custom_ports"] = [port for port in custom_ports if port["port_key"] != port_key]
+    overrides = dict(meta.get("port_overrides", {}))
+    overrides.pop(port_key, None)
+    meta["port_overrides"] = overrides
+    node.meta = meta
+    await db.commit()
+
+
+@app.get("/api/v1/edges", response_model=list[EdgeOut])
+async def list_edges(project_id: str, db: AsyncSession = Depends(get_session)):
+    edges = await crud.list_edges(db, project_id)
+    if not edges:
+        return []
+    node_ids = {node_id for edge in edges for node_id in (edge.from_node, edge.to_node)}
+    result = await db.execute(select(Node).where(Node.id.in_(node_ids)))
+    port_labels = {
+        node.id: {
+            port["port_key"]: port["alias"] or port["label"]
+            for port in list_node_ports(node)
+        }
+        for node in result.scalars().all()
+    }
+    return [
+        {
+            **EdgeOut.model_validate(edge).model_dump(),
+            "from_port_label": port_labels.get(edge.from_node, {}).get(edge.from_port_key),
+            "to_port_label": port_labels.get(edge.to_node, {}).get(edge.to_port_key),
+        }
+        for edge in edges
+    ]
+
+
+@app.post("/api/v1/edges", response_model=EdgeOut, status_code=201)
+async def create_manual_edge(payload: ManualEdgeCreate, db: AsyncSession = Depends(get_session)):
+    source = await crud.get_project_node(db, payload.project_id, payload.from_node)
+    destination = await crud.get_project_node(db, payload.project_id, payload.to_node)
+    if not source or not destination:
+        raise HTTPException(404, "Both equipment endpoints must belong to this NOC")
+    if source.id == destination.id:
+        raise HTTPException(422, "A manual link must connect two different pieces of equipment")
+    if not any(port["port_key"] == payload.from_port_key for port in list_node_ports(source)):
+        raise HTTPException(422, "Source port does not exist on the selected equipment")
+    if not any(port["port_key"] == payload.to_port_key for port in list_node_ports(destination)):
+        raise HTTPException(422, "Destination port does not exist on the selected equipment")
+    duplicate = await db.execute(select(Edge.id).where(
+        Edge.project_id == payload.project_id,
+        Edge.is_manual.is_(True),
+        Edge.from_node == source.id,
+        Edge.to_node == destination.id,
+        Edge.from_port_key == payload.from_port_key,
+        Edge.to_port_key == payload.to_port_key,
+    ))
+    if duplicate.scalar_one_or_none():
+        raise HTTPException(409, "This manual link already exists")
+    edge = Edge(
+        project_id=payload.project_id,
+        from_node=source.id,
+        to_node=destination.id,
+        from_port_key=payload.from_port_key,
+        to_port_key=payload.to_port_key,
+        label=payload.label.strip() if payload.label and payload.label.strip() else None,
+        is_manual=True,
+    )
+    db.add(edge)
+    await db.commit()
+    await db.refresh(edge)
+    return edge
+
+
+@app.delete("/api/v1/edges/{edge_id}", status_code=204)
+async def delete_manual_edge(edge_id: str, project_id: str, db: AsyncSession = Depends(get_session)):
+    result = await db.execute(select(Edge).where(
+        Edge.id == edge_id,
+        Edge.project_id == project_id,
+        Edge.is_manual.is_(True),
+    ))
+    edge = result.scalar_one_or_none()
+    if not edge:
+        raise HTTPException(404, "Manual link not found")
+    await db.delete(edge)
+    await db.commit()
+
+
+@app.get("/api/v1/feeders")
+async def list_feeders(project_id: str, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    config = project.config or {}
+    if "feeders" in config:
+        return config["feeders"]
+    if project.name != "Hub Castillito":
+        return []
+    data_path = Path(__file__).resolve().parents[2] / "data" / "hub-data.json"
+    try:
+        with data_path.open(encoding="utf-8") as file:
+            return json.load(file)["enlaces_feeders"]
+    except (OSError, KeyError, json.JSONDecodeError) as error:
+        raise HTTPException(503, "Feeder inventory is unavailable") from error
+
+
+@app.get("/api/v1/imports")
+async def list_imports(project_id: str, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    result = await db.execute(
+        select(ImportBatch)
+        .where(ImportBatch.project_id == project_id)
+        .order_by(ImportBatch.imported_at.desc())
+        .limit(20)
+    )
+    return [
+        {
+            "id": batch.id,
+            "source_file": batch.source_file,
+            "source_sha256": batch.source_sha256,
+            "imported_at": batch.imported_at.isoformat() if batch.imported_at else None,
+            "counts": batch.counts,
+            "unresolved_references": batch.unresolved_references,
+        }
+        for batch in result.scalars().all()
+    ]
+
+
+@app.post("/api/v1/simulations", response_model=SimulationOut, status_code=201)
+async def save_simulation(payload: SimulationIn, db: AsyncSession = Depends(get_session)):
+    return await crud.save_simulation(db, payload)
+
+
+@app.get("/api/v1/simulations/{sim_id}", response_model=SimulationOut)
+async def load_simulation(sim_id: str, db: AsyncSession = Depends(get_session)):
+    sim = await crud.load_simulation(db, sim_id)
+    if not sim: raise HTTPException(404, "Simulation not found")
+    return sim
+
+
+frontend_path = Path(__file__).resolve().parents[2] / "frontend"
+app.mount("/", StaticFiles(directory=frontend_path, html=True), name="frontend")

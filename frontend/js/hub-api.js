@@ -1,0 +1,125 @@
+const localApi = `${window.location.protocol}//${window.location.hostname}:8000/api/v1`;
+const API = window.NOC_API_BASE || (window.location.port === "5500" ? localApi : `${window.location.origin}/api/v1`);
+export const PROJECT_ID = "";
+
+async function request(path, options) {
+  const response = await fetch(`${API}${path}`, options);
+  if (!response.ok) {
+    let detail = `${response.status} ${response.statusText}`;
+    try {
+      const body = await response.json();
+      detail = body.detail || detail;
+    } catch {
+      // Keep the HTTP status when the server does not return JSON.
+    }
+    throw new Error(detail);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+export function fetchProjects() {
+  return request("/projects");
+}
+
+export function createProject(project) {
+  return request("/projects", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(project),
+  });
+}
+
+export function updateProject(projectId, project) {
+  return request(`/projects/${encodeURIComponent(projectId)}`, {
+    method: "PATCH",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(project),
+  });
+}
+
+export function createNode(node) {
+  return request("/nodes", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(node),
+  });
+}
+
+export function updateNodeTechnical(projectId, nodeId, technical) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/technical?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(technical),
+    },
+  );
+}
+
+export function fetchPorts(projectId, nodeId) {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/ports?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function createPort(projectId, nodeId, label) {
+  return request(`/nodes/${encodeURIComponent(nodeId)}/ports?project_id=${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ label }),
+  });
+}
+
+export function updatePort(projectId, nodeId, portKey, values) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/ports/${encodeURIComponent(portKey)}?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    },
+  );
+}
+
+export function deletePort(projectId, nodeId, portKey) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/ports/${encodeURIComponent(portKey)}?project_id=${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function createManualEdge(edge) {
+  return request("/edges", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(edge),
+  });
+}
+
+export function deleteManualEdge(projectId, edgeId) {
+  return request(
+    `/edges/${encodeURIComponent(edgeId)}?project_id=${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function fetchNodes(projectId) {
+  return request(`/nodes?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function fetchEdges(projectId) {
+  return request(`/edges?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function fetchFeeders(projectId) {
+  return request(`/feeders?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function fetchImports(projectId) {
+  return request(`/imports?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export async function checkApi() {
+  const response = await fetch(`${API.replace("/api/v1", "")}/health`);
+  if (!response.ok) throw new Error(`API ${response.status}`);
+  return response.json();
+}

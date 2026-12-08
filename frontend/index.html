@@ -1,0 +1,401 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#07111f" />
+  <title>NOC FTTH | Consola de operaciones</title>
+  <link rel="stylesheet" href="css/app.css?v=20261210" />
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="#" aria-label="NOC FTTH, inicio">
+      <span class="brand-mark">NOC</span>
+      <span class="brand-copy">
+        <strong id="brand-name">FTTH</strong>
+        <small>NETWORK OPERATIONS</small>
+      </span>
+    </a>
+    <nav class="primary-nav" aria-label="Navegación principal">
+      <button class="nav-item active" data-view="topology">Topología</button>
+      <button class="nav-item" id="nav-inventory">Inventario</button>
+      <button class="nav-item" id="nav-alerts">Anomalías <span id="nav-alert-count" class="nav-count">0</span></button>
+    </nav>
+    <div class="noc-controls">
+      <label class="sr-only" for="noc-selector">NOC activo</label>
+      <select id="noc-selector" class="noc-selector" aria-label="Seleccionar NOC"></select>
+      <button id="btn-noc-settings" class="noc-settings-button" type="button" aria-label="Configurar NOC">Configurar NOC</button>
+    </div>
+    <div class="topbar-status">
+      <span class="status-dot"></span>
+      <span id="connection-status">Conectando al hub...</span>
+      <span class="status-divider"></span>
+      <span id="site-code" class="site-code">FTTH · HUB 01</span>
+    </div>
+  </header>
+
+  <main class="app-main">
+    <section class="page-heading">
+      <div>
+        <div id="noc-breadcrumb" class="breadcrumb">OPERACIONES / NOC FTTH</div>
+        <h1>Centro de operación <span>FTTH</span></h1>
+        <p>Vista digital de conectividad, equipos y distribución de fibra del hub.</p>
+      </div>
+      <div class="page-actions">
+        <button id="btn-export-csv" class="button button-secondary"><span class="button-icon">↓</span> Exportar</button>
+        <button id="btn-reload" class="button button-secondary"><span class="button-icon">↻</span> Sincronizar</button>
+      </div>
+    </section>
+
+    <section class="kpi-grid" aria-label="Resumen operacional">
+      <article class="kpi-card">
+        <div class="kpi-heading"><span class="kpi-icon cyan">N</span><span>EQUIPOS INVENTARIADOS</span></div>
+        <div class="kpi-value" id="kpi-total">—</div>
+        <div class="kpi-caption">Nodos en la topología</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-heading"><span class="kpi-icon green">↗</span><span>ENLACES LÓGICOS</span></div>
+        <div class="kpi-value" id="kpi-links">—</div>
+        <div class="kpi-caption">Relaciones entre equipos</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-heading"><span class="kpi-icon amber">!</span><span>ANOMALÍAS REPORTADAS</span></div>
+        <div class="kpi-value" id="kpi-alerts">—</div>
+        <div class="kpi-caption">Etiquetas presentes en el Excel</div>
+      </article>
+      <article class="kpi-card">
+        <div class="kpi-heading"><span class="kpi-icon violet">◉</span><span>HILOS OSCUROS</span></div>
+        <div class="kpi-value" id="kpi-dark">—</div>
+        <div class="kpi-caption">Posiciones marcadas en ODF</div>
+      </article>
+    </section>
+
+    <section class="workspace" aria-label="Explorador de red">
+      <aside class="filter-panel">
+        <div class="panel-heading">
+          <div>
+            <span class="eyebrow">EXPLORADOR</span>
+            <h2>Filtros de red</h2>
+          </div>
+          <span class="filter-glyph">⌕</span>
+        </div>
+        <label class="field-label" for="search-input">Buscar equipo o puerto</label>
+        <div class="search-wrap">
+          <span aria-hidden="true">⌕</span>
+          <input id="search-input" type="search" placeholder="Ej. EDFA 3, SD02..." autocomplete="off" />
+          <kbd>Ctrl K</kbd>
+        </div>
+
+        <label class="field-label" for="layer-filter">Capa de red</label>
+        <select id="layer-filter" class="select-control">
+          <option value="">Todas las capas</option>
+          <option value="OLT">OLT · acceso</option>
+          <option value="EDFA">EDFA · amplificación</option>
+          <option value="CHASIS">CHASIS · splitters</option>
+          <option value="ODF">ODF · distribución</option>
+        </select>
+
+        <label class="field-label" for="feeder-filter">Feeder / zona</label>
+        <select id="feeder-filter" class="select-control">
+          <option value="">Todos los feeders</option>
+        </select>
+
+        <label class="field-label" for="anomaly-filter">Condición reportada en Excel</label>
+        <select id="anomaly-filter" class="select-control">
+          <option value="">Todas las condiciones</option>
+          <option value="alerts">Cualquier dato marcado</option>
+          <option value="damaged">Puerto dañado</option>
+          <option value="vacant">Posición vacía</option>
+          <option value="segmented">Segmentado</option>
+          <option value="dark">Con hilos oscuros reportados</option>
+        </select>
+
+        <button id="btn-reset-filters" class="reset-button">Limpiar filtros <span>↺</span></button>
+
+        <div class="sidebar-divider"></div>
+        <div class="panel-heading compact">
+          <div><span class="eyebrow">CAPAS</span><h2>Equipos por tipo</h2></div>
+        </div>
+        <div class="layer-list">
+          <button data-layer-short="OLT" class="layer-summary">
+            <span class="layer-marker olt-marker"></span><span>OLT</span><strong id="stat-OLT">0</strong>
+          </button>
+          <button data-layer-short="EDFA" class="layer-summary">
+            <span class="layer-marker edfa-marker"></span><span>EDFA</span><strong id="stat-EDFA">0</strong>
+          </button>
+          <button data-layer-short="CHASIS" class="layer-summary">
+            <span class="layer-marker chasis-marker"></span><span>CHASIS / splitter</span><strong id="stat-CHASIS">0</strong>
+          </button>
+          <button data-layer-short="ODF" class="layer-summary">
+            <span class="layer-marker odf-marker"></span><span>ODF</span><strong id="stat-ODF">0</strong>
+          </button>
+        </div>
+
+        <div class="sidebar-note">
+          <span class="note-icon">i</span>
+          <p>El diagrama se genera desde el Excel fuente. Las posiciones son esquemáticas; no representan coordenadas físicas medidas.</p>
+        </div>
+      </aside>
+
+      <section class="diagram-panel">
+        <div class="diagram-toolbar">
+          <div class="diagram-title">
+            <span class="live-pulse"></span>
+            <div>
+              <h2>Topología del hub</h2>
+              <p id="diagram-subtitle">Conectividad física y lógica</p>
+            </div>
+          </div>
+          <div class="diagram-controls">
+            <div class="segmented-control" role="group" aria-label="Tipo de vista">
+              <button id="view-physical" class="selected" aria-pressed="true">Física</button>
+              <button id="view-logical" aria-pressed="false">Lógica</button>
+            </div>
+            <button id="btn-zoom-out" class="icon-button" aria-label="Alejar">−</button>
+            <button id="btn-zoom-reset" class="zoom-label" aria-label="Restablecer zoom">100%</button>
+            <button id="btn-zoom-in" class="icon-button" aria-label="Acercar">+</button>
+            <button id="btn-fit" class="icon-button fit-button" aria-label="Ajustar diagrama">⌗</button>
+            <button id="btn-expand" class="icon-button expand-button" aria-label="Ampliar topología" title="Ampliar topología">⛶</button>
+          </div>
+        </div>
+        <div class="diagram-legend">
+          <span><i class="legend-line active-line"></i> Enlace seleccionado</span>
+          <span><i class="legend-line"></i> Relación inferida desde Excel</span>
+          <span><i class="legend-line manual-line"></i> Enlace manual</span>
+          <span><i class="legend-dot gray-dot"></i> Sin telemetría</span>
+          <span><i class="legend-dot amber-dot"></i> Dato marcado para revisar</span>
+        </div>
+        <div id="diagram-scroll" class="diagram-scroll">
+          <div id="diagram-empty" class="empty-state hidden">
+            <div class="empty-icon">⌕</div>
+            <strong>No hay equipos que coincidan</strong>
+            <span>Prueba otra búsqueda o limpia los filtros.</span>
+          </div>
+          <svg id="topology-svg" role="img" aria-label="Diagrama interactivo de equipos FTTH"></svg>
+        </div>
+        <div class="diagram-footer">
+          <span id="result-count">Cargando inventario...</span>
+          <span>Selecciona un equipo para inspeccionar su ruta</span>
+        </div>
+      </section>
+
+      <aside id="inspector" class="inspector-panel hidden" aria-live="polite">
+        <div class="inspector-header">
+          <div>
+            <span id="insp-layer" class="equipment-type">EQUIPO</span>
+            <h2 id="insp-title">Selecciona un equipo</h2>
+            <p id="insp-sub">Detalles de conectividad</p>
+          </div>
+          <button id="btn-close-insp" class="close-button" aria-label="Cerrar inspector">×</button>
+        </div>
+        <div id="route-chain" class="route-chain">
+          <span class="route-caption">RUTA DE SEÑAL</span>
+          <p>Selecciona un nodo del diagrama para mostrar su trazabilidad.</p>
+        </div>
+        <section class="rack-preview-section">
+          <div class="rack-preview-heading">
+            <div><span class="route-caption">VISTA FRONTAL</span><strong>Panel técnico por tipo</strong></div>
+            <span class="schematic-badge">ESQUEMA</span>
+          </div>
+          <div id="rack-preview" class="rack-preview" role="button" tabindex="0" aria-label="Ampliar vista frontal del equipo"></div>
+          <p class="rack-disclaimer">Haz clic en el panel para ampliarlo. La vista es esquemática; no representa mediciones físicas.</p>
+          <button id="btn-open-device-detail" class="rack-open-button">Ampliar panel frontal <span>↗</span></button>
+          <button id="btn-open-rack" class="rack-open-button">Ver todos los equipos en racks <span>↗</span></button>
+        </section>
+        <div id="insp-body" class="inspector-body"></div>
+      </aside>
+    </section>
+    <footer class="app-footer">
+      <span id="noc-footer-name">NOC FTTH · COPIA DIGITAL</span>
+      <div class="footer-import-info">
+        <span id="last-sync">Fuente: Diagrama de conectorización FTTH</span>
+        <button id="btn-import-history" class="footer-audit-button">Auditoría de importación</button>
+      </div>
+    </footer>
+  </main>
+
+  <section id="matrix-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="inventory-title">
+    <div class="inventory-modal">
+      <header class="inventory-header">
+        <div>
+          <span class="eyebrow">FUENTE DE VERDAD · EXCEL</span>
+          <h2 id="inventory-title">Inventario técnico</h2>
+        </div>
+        <button id="btn-close-matrix" class="close-button" aria-label="Cerrar inventario">×</button>
+      </header>
+      <nav class="inventory-tabs" aria-label="Tipo de inventario">
+        <button data-tab="feeders" class="tab-btn active">Feeders y enlaces</button>
+        <button data-tab="olts" class="tab-btn">OLT y puertos</button>
+        <button data-tab="edfas" class="tab-btn">EDFAs</button>
+        <button data-tab="chasis" class="tab-btn">Chasis / splitters</button>
+        <button data-tab="odfs" class="tab-btn">ODFs / hilos</button>
+      </nav>
+      <div id="matrix-content" class="inventory-content"></div>
+      <footer class="inventory-footer">
+        <span id="inventory-row-count"></span>
+        <button id="btn-export-inventory" class="button button-secondary">Descargar CSV</button>
+      </footer>
+    </div>
+  </section>
+
+  <section id="rack-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="rack-title">
+    <div class="rack-modal">
+      <header class="inventory-header">
+        <div>
+          <span class="eyebrow">VISTA FÍSICA · NOC ACTIVO</span>
+          <h2 id="rack-title">Equipos agrupados por rack lógico</h2>
+        </div>
+        <button id="btn-close-rack" class="close-button" aria-label="Cerrar vista de racks">×</button>
+      </header>
+      <div class="rack-notice">
+        Representación frontal esquemática agrupada por capa. No muestra unidades RU, fabricante ni posición real: estos datos no están en el Excel.
+      </div>
+      <div id="rack-layout" class="rack-layout"></div>
+      <footer class="inventory-footer">
+        <span id="rack-selected-label">Selecciona un equipo para resaltar su panel.</span>
+        <span id="rack-total-label"></span>
+      </footer>
+    </div>
+  </section>
+
+  <section id="import-history-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="import-history-title">
+    <div class="inventory-modal import-history-modal">
+      <header class="inventory-header">
+        <div>
+          <span class="eyebrow">PROCEDENCIA · CALIDAD DEL DATO</span>
+          <h2 id="import-history-title">Auditoría de importaciones</h2>
+        </div>
+        <button id="btn-close-import-history" class="close-button" aria-label="Cerrar auditoría">×</button>
+      </header>
+      <div id="import-history-content" class="import-history-content"></div>
+      <footer class="inventory-footer">
+        <span id="import-history-count"></span>
+      </footer>
+    </div>
+  </section>
+
+  <section id="device-detail-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="device-detail-title">
+    <div class="device-detail-modal">
+      <header class="inventory-header">
+        <div>
+          <span class="eyebrow">FRONTAL TÉCNICO · REPRESENTACIÓN ESQUEMÁTICA</span>
+          <h2 id="device-detail-title">Detalle del equipo</h2>
+        </div>
+        <div class="device-detail-actions">
+          <button id="btn-device-expand" class="button button-secondary" type="button" aria-pressed="false">Ampliar panel</button>
+          <button id="btn-close-device-detail" class="close-button" aria-label="Cerrar detalle del equipo">×</button>
+        </div>
+      </header>
+      <div class="device-detail-content">
+        <div class="device-detail-drawing">
+          <div class="front-view-toolbar">
+            <div class="front-view-zoom" role="group" aria-label="Zoom del frontal">
+              <button id="btn-device-zoom-out" class="icon-button" type="button" aria-label="Alejar frontal">−</button>
+              <button id="btn-device-zoom-reset" class="zoom-label" type="button">100%</button>
+              <button id="btn-device-zoom-in" class="icon-button" type="button" aria-label="Acercar frontal">+</button>
+            </div>
+            <label id="device-buffer-mode-wrap" class="buffer-mode-control hidden">ODF
+              <select id="device-buffer-mode" class="select-control">
+                <option value="off">Sin colores</option>
+                <option value="on">Colorear buffers</option>
+              </select>
+            </label>
+          </div>
+          <div id="device-detail-render"></div>
+          <p class="device-detail-disclaimer">Usa Ctrl + rueda o los controles para acercar puertos. Los colores ODF se asignan explícitamente por puerto; no se infieren de filas no relacionadas del Excel.</p>
+        </div>
+        <aside class="device-technical-panel">
+          <span class="route-caption">DATOS FÍSICOS Y DE GESTIÓN</span>
+          <p class="device-detail-disclaimer">Se guardan aparte de los datos importados del Excel.</p>
+          <form id="device-technical-form" class="form-grid">
+            <label>Fabricante<input name="manufacturer" maxlength="120" autocomplete="organization"></label>
+            <label>Modelo<input name="model" maxlength="120"></label>
+            <label>Número de serie<input name="serial_number" maxlength="120"></label>
+            <label>Rack<input name="rack" maxlength="120"></label>
+            <label>Unidad RU<input name="ru" maxlength="40"></label>
+            <label>IP de gestión<input name="management_ip" maxlength="64" inputmode="decimal"></label>
+            <label class="form-span">Notas<textarea name="notes" maxlength="1000" rows="3"></textarea></label>
+            <button class="button button-primary form-span" type="submit">Guardar datos físicos</button>
+          </form>
+          <dl id="device-detail-summary" class="device-summary-list"></dl>
+          <section class="device-port-editor">
+            <div class="device-port-heading">
+              <div><span class="route-caption">CONFIGURACIÓN</span><strong>Puertos del equipo</strong></div>
+              <span id="device-port-count" class="schematic-badge">0</span>
+            </div>
+            <label class="port-search-label">Buscar puerto<input id="device-port-search" type="search" placeholder="Etiqueta, alias o estado"></label>
+            <form id="device-port-create-form" class="custom-port-form">
+              <label>Agregar puerto manual<input name="label" required maxlength="120" placeholder="Ej. GE 0/0/1"></label>
+              <button class="button button-secondary" type="submit">Agregar</button>
+            </form>
+            <div id="device-port-list" class="device-port-list"></div>
+          </section>
+          <section class="device-link-editor">
+            <div class="device-port-heading">
+              <div><span class="route-caption">CONECTIVIDAD</span><strong>Enlace manual punto a punto</strong></div>
+            </div>
+            <form id="manual-link-form" class="manual-link-form">
+              <label>Puerto origen<select id="manual-link-source-port" name="from_port_key" required></select></label>
+              <label>Equipo destino<select id="manual-link-target-node" name="to_node" required></select></label>
+              <label>Puerto destino<select id="manual-link-target-port" name="to_port_key" required></select></label>
+              <label>Descripción<input name="label" maxlength="200" placeholder="Tipo de fibra / nota"></label>
+              <button class="button button-primary" type="submit">Crear enlace manual</button>
+            </form>
+            <div id="manual-link-list" class="manual-link-list"></div>
+          </section>
+        </aside>
+      </div>
+    </div>
+  </section>
+
+  <section id="noc-settings-view" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="noc-settings-title">
+    <div class="inventory-modal noc-settings-modal">
+      <header class="inventory-header">
+        <div><span class="eyebrow">PERFILES INDEPENDIENTES</span><h2 id="noc-settings-title">Configuración de NOC</h2></div>
+        <button id="btn-close-noc-settings" class="close-button" aria-label="Cerrar configuración">×</button>
+      </header>
+      <div class="noc-settings-content">
+        <form id="noc-profile-form" class="settings-section">
+          <h3>NOC activo</h3>
+          <div class="form-grid">
+            <label>Nombre del NOC<input name="name" required maxlength="120"></label>
+            <label>Hub o sitio<input name="hub_name" required maxlength="120"></label>
+            <label>Ubicación<input name="location" maxlength="160"></label>
+            <label>Zona horaria<input name="timezone" maxlength="80" placeholder="America/Caracas"></label>
+          </div>
+          <button class="button button-primary" type="submit">Guardar configuración</button>
+        </form>
+        <form id="create-noc-form" class="settings-section">
+          <h3>Agregar otro NOC</h3>
+          <div class="form-grid">
+            <label>Nombre del NOC<input name="name" required maxlength="120"></label>
+            <label>Hub o sitio<input name="hub_name" required maxlength="120"></label>
+            <label>Ubicación<input name="location" maxlength="160"></label>
+            <label>Zona horaria<input name="timezone" maxlength="80" value="America/Caracas"></label>
+          </div>
+          <button class="button button-primary" type="submit">Crear NOC independiente</button>
+          <p class="device-detail-disclaimer">El nuevo perfil empieza con inventario vacío. Añade equipos desde el formulario inferior; no se copiará información de otro hub.</p>
+        </form>
+        <form id="create-equipment-form" class="settings-section">
+          <h3>Agregar equipo al NOC activo</h3>
+          <div class="form-grid">
+            <label>Identificador<input name="external_id" required maxlength="120" placeholder="Ej. OLT 01"></label>
+            <label>Tipo
+              <select name="layer" required>
+                <option value="OLT">OLT</option><option value="EDFA">EDFA</option>
+                <option value="CHASIS">CHASIS / splitter</option><option value="ODF">ODF</option>
+              </select>
+            </label>
+            <label>Etiqueta<input name="label" maxlength="120"></label>
+            <label>Feeders (separados por coma)<input name="feeders" maxlength="500"></label>
+          </div>
+          <button class="button button-primary" type="submit">Crear equipo y editar frontal</button>
+        </form>
+      </div>
+    </div>
+  </section>
+
+  <div id="toast" class="toast hidden" role="status"></div>
+  <script type="module" src="js/hub-ui.js?v=20261210"></script>
+</body>
+</html>
