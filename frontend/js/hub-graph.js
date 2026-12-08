@@ -34,6 +34,10 @@ function matchesOltId(source, query) {
     : containsValue(source, query);
 }
 
+function portSlug(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "port";
+}
+
 export function parseRouteQuery(query) {
   const text = normalizeSearch(query);
   const route = {};
@@ -160,6 +164,16 @@ function connectedComponents(graph) {
 function edgeMatchesRoute(edge, graph, route) {
   const source = graph.byExternal.get(edge.from);
   if (source?.layer === "OLT") {
+    if (edge.from_port_key) {
+      const sourcePort = (source.meta?.ports || []).find(port => (
+        `olt-${portSlug(port.slot)}-${portSlug(port.pon)}-${portSlug(port.port)}`
+        === edge.from_port_key
+      ));
+      if (sourcePort) {
+        return (!route.slot || matchesNumber(sourcePort.slot, route.slot))
+          && (!route.pon || matchesNumber(sourcePort.port ?? sourcePort.pon, route.pon));
+      }
+    }
     const slot = edge.label.match(/\bSLOT\s*([0-9]+)\b/i)?.[1];
     const pon = edge.label.match(/\bPON\s*([0-9]+)\b/i)?.[1];
     if (route.slot && !matchesNumber(slot, route.slot)) return false;
@@ -330,7 +344,11 @@ export function filterGraph(graph, filters) {
     ...graph,
     nodes,
     byLayer,
-    edges: graph.edges.filter(edge => visible.has(edge.from) && visible.has(edge.to)),
+    edges: graph.edges.filter(edge => (
+      visible.has(edge.from)
+      && visible.has(edge.to)
+      && edgeMatchesRoute(edge, graph, route)
+    )),
   };
 }
 

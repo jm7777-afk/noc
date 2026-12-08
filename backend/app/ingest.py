@@ -249,7 +249,7 @@ async def load_hub(
         await db.flush()
 
         def add_edge(source_id, destination_id, label):
-            key = (source_id, destination_id)
+            key = (source_id, destination_id, label or "")
             if (
                 source_id in node_map
                 and destination_id in node_map
@@ -325,3 +325,80 @@ async def load_hub(
         for label, count in counts.items():
             print(f"  {label}: {count}")
         return project.id
+
+
+async def restore_imported_edge_fanout():
+    async with SessionLocal() as db:
+        projects = (await db.execute(select(Project))).scalars().all()
+        for project in projects:
+            nodes = (await db.execute(
+                select(Node).where(Node.project_id == project.id)
+            )).scalars().all()
+            nodes_by_external = {node.external_id: node for node in nodes}
+            expected = set()
+
+            for edfa in nodes:
+                if edfa.layer != "EDFA":
+                    continue
+                for source in (edfa.meta or {}).get("olts", []):
+                    source_id = source.get("olt")
+                    if source_id in nodes_by_external:
+                        expected.add((
+                            source_id,
+                            edfa.external_id,
+                            f"SLOT {source.get('slot', '')} · PON {source.get('pon', '')}",
+                        ))
+
+            for chasis in nodes:
+                if chasis.layer != "CHASIS":
+                    continue
+                for value in (chasis.meta or {}).get("inputs", []):
+                    for match in EDFA_REF.finditer(str(value)):
+                        source_id = f"EDFA {match.group(1)}"
+                        if source_id in nodes_by_external:
+                            expected.add((
+                                source_id,
+                                chasis.external_id,
+                                f"COM {match.group(2)}:{match.group(3)}",
+                            ))
+
+            for odf in nodes:
+                if odf.layer != "ODF":
+                    continue
+                for row in (odf.meta or {}).get("rows", []):
+                    for value in row:
+                        for match in CHASIS_REF.finditer(str(value)):
+                            source_id = f"CHASIS {match.group(1)}"
+                            if source_id in nodes_by_external:
+                                expected.add((
+                                    source_id,
+                                    odf.external_id,
+                                    f"S{match.group(2)}:{match.group(3)}",
+                                ))
+
+            existing_edges = (await db.execute(
+                select(Edge).where(
+                    Edge.project_id == project.id,
+                    Edge.is_manual.is_(False),
+                )
+            )).scalars().all()
+            existing_keys = {
+                (edge.from_node, edge.to_node, edge.label or "")
+                for edge in existing_edges
+            }
+            suppressed = set((project.config or {}).get("suppressed_import_edges", []))
+            for source_id, destination_id, label in expected:
+                source = nodes_by_external[source_id]
+                destination = nodes_by_external[destination_id]
+                key = (source.id, destination.id, label)
+                if key in existing_keys or imported_edge_key(source_id, destination_id, label) in suppressed:
+                    continue
+                db.add(Edge(
+                    project_id=project.id,
+                    from_node=source.id,
+                    to_node=destination.id,
+                    label=label,
+                    is_manual=False,
+                ))
+                existing_keys.add(key)
+        await db.commit()

@@ -10,6 +10,7 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Menú de funciones agrupado para exploración, datos/auditoría y administración del NOC.
 - Los resultados de búsqueda resaltan equipos y enlaces del trazado completo; un recorrido numerado permite seleccionar cada equipo, avanzar o retroceder y revisar sus detalles.
 - Frontales SVG esquemáticos, con zoom independiente y desplazamiento para inspeccionar puertos.
+- Los conectores de los frontales son seleccionables: el sistema sigue únicamente enlaces registrados, resalta los tramos recorridos y solicita elegir cuando hay varias conexiones; los ODF marcan el límite cuando no existen circuitos de cliente.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
@@ -27,7 +28,8 @@ importadas se mantienen diferenciadas de las manuales. Las vistas físicas son e
 telemetría ni validan la instalación real.
 
 La búsqueda de ruta resuelve componentes conectados en ambos sentidos y resalta los equipos y enlaces
-visibles. El recorrido ordenado por capa permite seleccionar cada equipo y abrir su inspector. Los colores
+visibles. Al iniciar, el servicio restaura enlaces importados faltantes desde las referencias ya guardadas,
+sin recrear los que fueron suprimidos explícitamente. El recorrido ordenado por capa permite seleccionar cada equipo y abrir su inspector. Los colores
 de buffer se buscan solo cuando están asignados explícitamente al puerto o aparecen
 en la tabla de feeders; no se infiere una correspondencia física desde filas ambiguas. Una mudanza
 reemplaza el enlace seleccionado solo después de confirmar el antes/después. Las posiciones de rack

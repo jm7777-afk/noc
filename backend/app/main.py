@@ -14,7 +14,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db import SessionLocal, get_session, init_db
-from app.ingest import load_hub
+from app.ingest import load_hub, restore_imported_edge_fanout
 from app.schemas import (
     EdgeOut,
     NodeCreate,
@@ -68,6 +68,7 @@ async def _startup():
                 config={"location": "", "timezone": "UTC", "feeders": []},
             ))
             await db.commit()
+    await restore_imported_edge_fanout()
 
 
 @app.get("/health")

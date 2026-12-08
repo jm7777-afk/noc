@@ -1,4 +1,4 @@
-import { traceDownstream, traceUpstream } from "./hub-graph.js?v=20261210";
+import { traceDownstream, traceUpstream } from "./hub-graph.js?v=20261217";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_WIDTH = 1420;
@@ -139,6 +139,7 @@ export function renderGraph(container, graph, options = {}) {
     mode = "physical",
     routeActive = false,
     portFocus = null,
+    traversedEdgeIds = new Set(),
     onZoomChange = () => {},
   } = options;
   const orderedLayers = ["OLT", "EDFA", "CHASIS", "ODF"];
@@ -224,9 +225,10 @@ export function renderGraph(container, graph, options = {}) {
     const middle = y1 + Math.max(12, (y2 - y1) / 2);
     const key = `${edge.from}>${edge.to}`;
     const isRoute = routeActive || activeEdges.has(key) || (selected && (edge.from === selected || edge.to === selected));
+    const isTraversed = traversedEdgeIds.has(edge.id);
     const path = svgNode("path", {
       d: `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`,
-      class: `edge-path${edge.is_manual ? " manual-edge" : ""}${isRoute ? ` route-edge${routeActive ? " search-route" : ""}` : ""}${highlighted && !isRoute ? " edge-muted" : ""}`,
+      class: `edge-path${edge.is_manual ? " manual-edge" : ""}${isRoute ? ` route-edge${routeActive ? " search-route" : ""}` : ""}${isTraversed ? " traversed-route" : ""}${highlighted && !isRoute ? " edge-muted" : ""}`,
       "marker-end": mode === "logical" ? "url(#route-arrow)" : "",
     });
     const portRoute = edge.is_manual

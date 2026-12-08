@@ -21,10 +21,10 @@ import {
   updateNodeTechnical,
   updateProject,
 } from "./hub-api.js?v=20261214";
-import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261216";
-import { renderGraph } from "./hub-render.js?v=20261216";
+import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261217";
+import { renderGraph } from "./hub-render.js?v=20261217";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
-import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261216";
+import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261217";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -128,6 +128,10 @@ let devicePorts = [];
 let deviceZoom = 1;
 let pendingRouteSimulation = null;
 let activePortSearchKey = null;
+let frontRouteTraversal = { nodeIds: [], edgeIds: [] };
+let frontRouteChoices = [];
+let frontRouteMessage = "";
+let routeSelectedPort = null;
 
 function toast(message, duration = 3000) {
   els.toast.textContent = message;
@@ -162,6 +166,13 @@ function hasActiveFilters(activeFilters) {
     || activeFilters.anomaly
     || Object.values(activeFilters.route).some(Boolean),
   );
+}
+
+function clearFrontRoute() {
+  frontRouteTraversal = { nodeIds: [], edgeIds: [] };
+  frontRouteChoices = [];
+  frontRouteMessage = "";
+  routeSelectedPort = null;
 }
 
 function getPortSearchFocus() {
@@ -352,6 +363,139 @@ function listSection(title, values, limit = 32) {
   els.inspectorBody.appendChild(section);
 }
 
+function frontPortMatchesEdge(node, edge, portKey, label) {
+  if (edge.from === node.external_id) {
+    if (edge.from_port_key === portKey) return true;
+    if (node.layer === "OLT") {
+      const port = label.match(/SLOT\s*(\d+).*?PON\s*\d+\s*:\s*(\d+)/i);
+      const reference = edge.label.match(/SLOT\s*(\d+).*?PON\s*(\d+)/i);
+      return Boolean(port && reference && port[1] === reference[1] && port[2] === reference[2]);
+    }
+    if (node.layer === "EDFA") {
+      return label.replace(/[^a-z0-9]/gi, "").toLowerCase()
+        === edge.label.replace(/[^a-z0-9]/gi, "").toLowerCase();
+    }
+    if (node.layer === "CHASIS") {
+      const output = label.match(/\bS\d+:\d+\b/i)?.[0];
+      const reference = edge.label.match(/\bS\d+:\d+\b/i)?.[0];
+      return Boolean(output && reference && output.toLowerCase() === reference.toLowerCase());
+    }
+  }
+
+  if (edge.to !== node.external_id) return false;
+  if (edge.to_port_key === portKey) return true;
+  if (node.layer === "CHASIS") {
+    const com = label.match(/\bCOM\s*\d+\s*:\s*\d+\b/i)?.[0];
+    return Boolean(com && edge.label.replace(/\s+/g, "").toLowerCase() === com.replace(/\s+/g, "").toLowerCase());
+  }
+  if (node.layer === "ODF") {
+    const reference = label.match(/\bS\d+:\d+\b/i)?.[0];
+    return Boolean(reference && edge.label.toLowerCase() === reference.toLowerCase());
+  }
+  return false;
+}
+
+function targetPortForEdge(edge, targetNode) {
+  const portKey = edge.from === targetNode.external_id ? edge.from_port_key : edge.to_port_key;
+  if (portKey) {
+    const portLabel = edge.from === targetNode.external_id ? edge.from_port_label : edge.to_port_label;
+    return { nodeId: targetNode.id, portKey, label: portLabel || portKey };
+  }
+
+  if (targetNode.layer === "CHASIS" && edge.to === targetNode.external_id) {
+    const com = edge.label.match(/\bCOM\s*(\d+)\s*:\s*(\d+)\b/i);
+    if (!com) return null;
+    const sourceId = edge.from.replace(/\s+/g, "").toLowerCase();
+    const matches = (targetNode.meta?.inputs || []).flatMap((value, index) => {
+      const input = String(value).match(/\bEDFA\s*(\d+).*?\bCOM\s*(\d+)\s*:\s*(\d+)/i);
+      if (!input
+        || `edfa${input[1]}` !== sourceId
+        || input[2] !== com[1]
+        || input[3] !== com[2]) return [];
+      return [{ portKey: `in-${index + 1}`, label: String(value) }];
+    });
+    return matches.length === 1 ? { nodeId: targetNode.id, ...matches[0] } : null;
+  }
+
+  if (targetNode.layer === "ODF" && edge.to === targetNode.external_id) {
+    const splitter = edge.from.match(/\d+$/)?.[0];
+    const reference = edge.label.match(/\bS\d+:\d+\b/i)?.[0];
+    if (!splitter || !reference) return null;
+    const matches = (targetNode.meta?.rows || []).flatMap((row, rowIndex) =>
+      row.flatMap((value, columnIndex) => {
+        const cell = String(value);
+        const chassis = cell.match(/\bCHASIS\s*(\d+).*?\b(S\d+:\d+)/i);
+        if (!chassis || chassis[1] !== splitter || chassis[2].toLowerCase() !== reference.toLowerCase()) return [];
+        return [{
+          portKey: `odf-r${rowIndex + 1}-c${columnIndex + 1}`,
+          label: `Fila ${rowIndex + 1} · puerto ${columnIndex + 1} · ${cell}`,
+        }];
+      }),
+    );
+    return matches.length === 1 ? { nodeId: targetNode.id, ...matches[0] } : null;
+  }
+  return null;
+}
+
+function followFrontEdge(edge, node) {
+  const nextId = edge.from === node.external_id ? edge.to : edge.from;
+  const nextNode = sourceGraph.byExternal.get(nextId);
+  if (!nextNode) return;
+
+  if (!visibleGraph.byExternal.has(nextId)) {
+    els.layer.value = "";
+    els.feeder.value = "";
+    els.anomaly.value = "";
+  }
+  if (frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] !== node.external_id) {
+    frontRouteTraversal = { nodeIds: [node.external_id], edgeIds: [] };
+  }
+  frontRouteTraversal.edgeIds.push(edge.id);
+  frontRouteTraversal.nodeIds.push(nextId);
+  frontRouteChoices = [];
+  frontRouteMessage = "";
+  routeSelectedPort = targetPortForEdge(edge, nextNode);
+  selectedNodeId = nextId;
+  render();
+  if (!els.deviceModal.classList.contains("hidden")) openDeviceDetail();
+}
+
+function handleFrontPortSelect({ nodeId, portKey, label }) {
+  const node = sourceGraph?.byExternal.get(nodeId);
+  if (!node) return;
+  if (node.layer === "ODF") {
+    frontRouteMessage = `Fin del trazado topológico conocido en ${node.external_id}${node.feeders?.length ? ` · feeders: ${node.feeders.join(", ")}` : ""}. No hay clientes/circuitos asociados en los datos actuales.`;
+    frontRouteChoices = [];
+    showRoute(node);
+    return;
+  }
+
+  const matches = sourceGraph.edges.filter(edge => (
+    frontPortMatchesEdge(node, edge, portKey, label)
+  ));
+  const outgoing = matches.filter(edge => edge.from === node.external_id);
+  const candidates = outgoing.length ? outgoing : matches;
+  if (!candidates.length) {
+    frontRouteChoices = [];
+    frontRouteMessage = `No hay un enlace de salida asociado a ${label}. Revisa la referencia del Excel o registra un enlace manual; no se inferirá el siguiente equipo.`;
+    showRoute(node);
+    return;
+  }
+  if (candidates.length === 1) {
+    followFrontEdge(candidates[0], node);
+    return;
+  }
+  frontRouteTraversal = {
+    nodeIds: frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] === node.external_id
+      ? frontRouteTraversal.nodeIds
+      : [node.external_id],
+    edgeIds: frontRouteTraversal.edgeIds,
+  };
+  frontRouteChoices = candidates;
+  frontRouteMessage = `${label} tiene varias conexiones registradas. Elige el siguiente tramo para continuar.`;
+  showRoute(node);
+}
+
 function showInspector(node) {
   if (!node) {
     els.inspector.classList.add("hidden");
@@ -365,6 +509,8 @@ function showInspector(node) {
   const focusedPort = focusedPortForNode(node);
   renderDeviceFront(els.rackPreview, node, {
     focusedPorts: focusedPort ? [focusedPort] : [],
+    selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    onPortSelect: handleFrontPortSelect,
   });
 
   const state = node.anomalies || {};
@@ -464,8 +610,15 @@ function showRoute(node) {
     els.route.append(caption, text);
     return;
   }
-  const path = traceUpstream(node.external_id, sourceGraph);
-  const downstream = traceDownstream(node.external_id, sourceGraph).size - 1;
+  const traversingCurrent = frontRouteTraversal.nodeIds.length > 1
+    && frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] === node.external_id;
+  const routeGraph = hasActiveFilters(filters()) && visibleGraph?.byExternal.has(node.external_id)
+    ? visibleGraph
+    : sourceGraph;
+  const path = traversingCurrent
+    ? frontRouteTraversal.nodeIds
+    : traceUpstream(node.external_id, routeGraph);
+  const downstream = traceDownstream(node.external_id, routeGraph).size - 1;
   if (path.length === 1 && node.layer !== "OLT") path.unshift("Origen no identificado");
   path.forEach((id, index) => {
     if (index) {
@@ -476,8 +629,12 @@ function showRoute(node) {
     }
     const step = document.createElement("span");
     step.className = "route-step";
+    const traversedEdgeId = traversingCurrent ? frontRouteTraversal.edgeIds[index - 1] : null;
     const incoming = index
-      ? sourceGraph.edges.find(edge => edge.from === path[index - 1] && edge.to === id)
+      ? routeGraph.edges.find(edge => traversedEdgeId
+        ? edge.id === traversedEdgeId
+        : edge.from === path[index - 1] && edge.to === id)
+        || sourceGraph.edges.find(edge => edge.id === traversedEdgeId)
       : null;
     const portTrace = incoming
       ? [incoming.label, incoming.to_port_label].filter(Boolean).join(" · ")
@@ -491,6 +648,41 @@ function showRoute(node) {
     text.appendChild(suffix);
   }
   els.route.append(caption, text);
+
+  if (node.layer === "ODF" && !downstream) {
+    const endpoint = document.createElement("p");
+    endpoint.className = "route-feedback";
+    endpoint.textContent = `Extremo del trazado conocido en ${node.external_id}${node.feeders?.length ? ` · feeders: ${node.feeders.join(", ")}` : ""}. No hay circuitos de cliente asociados en los datos actuales.`;
+    els.route.appendChild(endpoint);
+  } else if (node.layer !== "ODF" && !frontRouteMessage && !frontRouteChoices.length) {
+    const instruction = document.createElement("p");
+    instruction.className = "route-feedback";
+    instruction.textContent = "Selecciona un conector de salida en el frontal para seguir el siguiente tramo confirmado en la topología.";
+    els.route.appendChild(instruction);
+  }
+
+  if (frontRouteMessage) {
+    const message = document.createElement("p");
+    message.className = "route-feedback";
+    message.textContent = frontRouteMessage;
+    els.route.appendChild(message);
+  }
+  if (frontRouteChoices.length) {
+    const choices = document.createElement("div");
+    choices.className = "route-edge-choices";
+    const label = document.createElement("strong");
+    label.textContent = "Hay varias salidas registradas; selecciona el siguiente tramo:";
+    choices.appendChild(label);
+    for (const edge of frontRouteChoices) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "route-edge-choice";
+      button.textContent = `${edge.label || "Enlace"} → ${edge.to === node.external_id ? edge.from : edge.to}`;
+      button.addEventListener("click", () => followFrontEdge(edge, node));
+      choices.appendChild(button);
+    }
+    els.route.appendChild(choices);
+  }
 }
 
 function render() {
@@ -501,6 +693,7 @@ function render() {
   const portFocus = getPortSearchFocus();
   if (portFocus?.key !== activePortSearchKey) {
     activePortSearchKey = portFocus?.key || null;
+    clearFrontRoute();
     if (portFocus) {
       selectedNodeId = portFocus.node && visibleGraph.byExternal.has(portFocus.node.external_id)
         ? portFocus.node.external_id
@@ -534,11 +727,15 @@ function render() {
       slot: portFocus.port.slot,
       pon: portFocus.port.port ?? portFocus.port.pon,
     } : null,
+    traversedEdgeIds: new Set(frontRouteTraversal.edgeIds),
     onSelect: selectNode,
     onZoomChange: zoom => { byId("btn-zoom-reset").textContent = `${Math.round(zoom * 100)}%`; },
   });
   renderRouteReview(routeActive);
-  if (node) showInspector(node);
+  if (node) {
+    showInspector(node);
+    showRoute(node);
+  }
   if (!els.modal.classList.contains("hidden")) renderInventory();
   if (!els.rackModal.classList.contains("hidden")) renderRackView();
 }
@@ -555,6 +752,8 @@ function renderInventory() {
 }
 
 function selectNode(node, resetFilters = false) {
+  if (frontRouteTraversal.nodeIds.length
+    && !frontRouteTraversal.nodeIds.includes(node.external_id)) clearFrontRoute();
   if (resetFilters) {
     els.search.value = "";
     els.layer.value = "";
@@ -643,6 +842,8 @@ function setFrontZoom(value) {
     zoom: deviceZoom,
     showBuffers: els.deviceBufferMode.value === "on",
     focusedPorts: focusedPort ? [focusedPort] : [],
+    selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    onPortSelect: handleFrontPortSelect,
   });
 }
 
@@ -691,7 +892,9 @@ function renderDevicePorts(ports, node) {
       (focusedPort.source_cell && port.source === focusedPort.source_cell)
       || port.label === `Slot ${focusedPort.slot} · PON ${focusedPort.pon}:${focusedPort.port}`
     ));
-    if (portIsFocused) form.classList.add("port-search-match");
+    const portIsOnRoute = routeSelectedPort?.nodeId === node.id
+      && routeSelectedPort.portKey === port.port_key;
+    if (portIsFocused || portIsOnRoute) form.classList.add("port-search-match");
     const heading = document.createElement("div");
     heading.className = "device-port-row-heading";
     const name = document.createElement("strong");
@@ -699,10 +902,10 @@ function renderDevicePorts(ports, node) {
     const source = document.createElement("small");
     source.textContent = `${port.is_custom ? "Puerto manual" : "Origen: Excel"}${port.source ? ` · ${node.meta?.origin?.sheet || "hoja"}!${port.source}` : ""}`;
     heading.append(name, source);
-    if (portIsFocused) {
+    if (portIsFocused || portIsOnRoute) {
       const badge = document.createElement("span");
       badge.className = "device-port-search-badge";
-      badge.textContent = "PUERTO BUSCADO";
+      badge.textContent = portIsFocused ? "PUERTO BUSCADO" : "SIGUIENTE TRAMO";
       heading.appendChild(badge);
     }
 
@@ -915,6 +1118,8 @@ async function openDeviceDetail() {
     zoom: deviceZoom,
     showBuffers: els.deviceBufferMode.value === "on",
     focusedPorts: focusedPort ? [focusedPort] : [],
+    selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    onPortSelect: handleFrontPortSelect,
   });
   const technical = node.meta?.technical || {};
   for (const field of els.deviceTechnicalForm.elements) {
@@ -1616,8 +1821,11 @@ byId("btn-open-port-result").addEventListener("click", () => {
   render();
   openDeviceDetail();
 });
-els.rackPreview.addEventListener("click", openDeviceDetail);
+els.rackPreview.addEventListener("click", event => {
+  if (!event.target.closest(".front-port-interactive")) openDeviceDetail();
+});
 els.rackPreview.addEventListener("keydown", event => {
+  if (event.target.closest(".front-port-interactive")) return;
   if (event.key === "Enter" || event.key === " ") {
     event.preventDefault();
     openDeviceDetail();

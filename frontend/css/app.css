@@ -390,6 +390,7 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .edge-path.manual-edge { stroke: #b7a3ff; stroke-dasharray: 4 3; }
 .edge-path.route-edge { stroke: #49c9e8; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(69,199,232,.44)); }
 .edge-path.route-edge.search-route { stroke-width: 2.5; filter: drop-shadow(0 0 5px rgba(69,199,232,.58)); }
+.edge-path.traversed-route { stroke: #f0c36b; stroke-width: 4; stroke-dasharray: none; filter: drop-shadow(0 0 5px rgba(240,195,107,.65)); }
 .edge-path.edge-muted { opacity: .12; }
 .empty-state { position: sticky; top: 40%; left: 0; z-index: 1; display: flex; align-items: center; flex-direction: column; gap: 7px; color: var(--muted); text-align: center; }
 .empty-state strong { color: #d3e1ec; font-size: 13px; }
@@ -406,6 +407,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .route-chain { padding: 12px 14px; border-bottom: 1px solid var(--border); background: rgba(14, 33, 50, .6); }
 .route-caption { color: #72899d; font-size: 8px; font-weight: 700; letter-spacing: .13em; }
 .route-chain p { margin: 7px 0 0; color: #b6c6d3; font-size: 10px; line-height: 1.6; }
+.route-feedback { color: #86a4b7 !important; font-size: 9px !important; }
+.route-edge-choices { display: grid; gap: 5px; margin-top: 8px; }
+.route-edge-choices > strong { color: #e4c47f; font-size: 9px; font-weight: 600; }
+.route-edge-choice { padding: 6px 8px; border: 1px solid #66563a; border-radius: 4px; background: rgba(99,76,37,.2); color: #f0d7a2; cursor: pointer; font-size: 9px; text-align: left; }
+.route-edge-choice:hover, .route-edge-choice:focus-visible { border-color: #c8a556; background: rgba(99,76,37,.38); }
 .route-step { color: #8bdced; }
 .route-arrow { padding: 0 4px; color: #526b80; }
 .inspector-body { display: grid; align-content: start; gap: 10px; padding: 13px; }
@@ -456,6 +462,11 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-slot-port { fill: #4fc4df; stroke: #a4edf7; stroke-width: .7; }
 .front-slot-port.port-match { fill: #effff9; stroke: #39c7a1; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(57,199,161,.9)); }
 .front-slot-port-halo { fill: none; stroke: #39c7a1; stroke-width: 1.2; filter: drop-shadow(0 0 4px rgba(57,199,161,.8)); }
+.front-port-interactive { cursor: pointer; }
+.front-port-interactive:hover, .front-port-interactive:focus-visible, .front-port-interactive.route-port { filter: drop-shadow(0 0 5px rgba(240,195,107,.9)); }
+.front-port-interactive:focus-visible { outline: none; stroke: #f0c36b; stroke-width: 2; }
+.front-port-interactive.route-port .front-connector-adapter,
+.front-port-interactive.route-port .front-odf-adapter { stroke: #f0c36b; stroke-width: 2; }
 .front-slot-count { fill: #8fb9c8; font: 6px ui-monospace, Consolas, monospace; }
 .front-empty-label { fill: #697e91; font: 6px Inter, "Segoe UI", sans-serif; }
 .front-connector-body { fill: #142a3b; stroke: #4d7186; stroke-width: .8; }

@@ -43,6 +43,21 @@ function normalizeSlot(value) {
   return match ? Number(match[0]) : null;
 }
 
+function portSlug(value) {
+  return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "port";
+}
+
+function makePortInteractive(element, portKey, label) {
+  if (!portKey) return element;
+  element.classList.add("front-port-interactive");
+  element.setAttribute("data-port-key", portKey);
+  element.setAttribute("data-port-label", label);
+  element.setAttribute("role", "button");
+  element.setAttribute("tabindex", "0");
+  element.setAttribute("aria-label", `Seguir ruta desde ${label}`);
+  return element;
+}
+
 function isReportedAnomaly(node) {
   const state = node.anomalies || {};
   return state.hasDamaged || state.hasVacant || state.hasSegmented || state.darkCount > 0;
@@ -72,6 +87,7 @@ function drawConnector(svg, x, y, label, options = {}) {
   const group = svgElement("g", {
     class: `front-connector${options.dark ? " dark" : ""}${options.empty ? " empty" : ""}`,
   });
+  makePortInteractive(group, options.portKey, options.portLabel || label);
   const title = svgElement("title", {}, options.description || label);
   group.appendChild(title);
   group.appendChild(svgElement("rect", { x, y, width: 25, height: 35, rx: 3, class: "front-connector-body" }));
@@ -90,6 +106,7 @@ function drawManualPortStrip(svg, node, x, y, limit, step = 28) {
     const group = svgElement("g", {
       class: `front-manual-port ${override.status || "unknown"}`,
     });
+    makePortInteractive(group, port.port_key, override.alias || port.label);
     group.appendChild(svgElement("title", {}, `${override.alias || port.label} · puerto manual · ${override.status || "no verificado"}`));
     group.appendChild(svgElement("rect", { x: portX, y, width: 23, height: 13, rx: 2 }));
     appendText(group, portX + 11.5, y + 9, String(override.alias || port.label).slice(0, 5), "front-manual-port-label", { "text-anchor": "middle" });
@@ -147,6 +164,11 @@ function drawOltFront(svg, node, focusedPorts = []) {
           cx: px + 5, cy: py + 4, r: isFocused ? 5 : 4,
           class: `front-slot-port${isFocused ? " port-match" : ""}`,
         });
+        makePortInteractive(
+          connector,
+          `olt-${portSlug(slotPorts[port].slot)}-${portSlug(slotPorts[port].pon)}-${portSlug(slotPorts[port].port)}`,
+          `Slot ${index} · PON ${slotPorts[port].pon}:${slotPorts[port].port}`,
+        );
         connector.appendChild(svgElement("title", {}, `Slot ${index}, PON ${slotPorts[port].pon}:${slotPorts[port].port}${isFocused ? " · Puerto buscado" : ""} · ${feeder}`));
         svg.appendChild(connector);
       }
@@ -188,8 +210,11 @@ function drawEdfaFront(svg, node) {
       const port = bankPorts[index];
       if (port) {
         const portNumber = port.slice(bank.prefix.length);
+        const com = port.match(/COM\s*(\d+)\s*:\s*(\d+)/i);
         drawConnector(svg, x, y + 34, portNumber, {
           description: `${port} · puerto registrado en el Excel`,
+          portKey: com ? `com-${com[1]}-${com[2]}` : `com-${ports.indexOf(port) + 1}`,
+          portLabel: port,
         });
       } else {
         svg.appendChild(svgElement("rect", { x, y: y + 34, width: 25, height: 35, rx: 3, class: "front-connector-body empty" }));
@@ -209,7 +234,11 @@ function drawChassisFront(svg, node) {
   inputs.slice(0, 16).forEach((value, index) => {
     const x = 48 + (index % 4) * 78;
     const y = 110 + Math.floor(index / 4) * 47;
-    drawConnector(svg, x, y, `IN ${index + 1}`, { description: value });
+    drawConnector(svg, x, y, `IN ${index + 1}`, {
+      description: value,
+      portKey: `in-${index + 1}`,
+      portLabel: value,
+    });
     appendText(svg, x + 13, y + 44, value.slice(0, 12), "front-connector-note", { "text-anchor": "middle" });
   });
 
@@ -224,7 +253,11 @@ function drawChassisFront(svg, node) {
   outputs.slice(0, 16).forEach((value, index) => {
     const x = 598 + (index % 8) * 42;
     const y = 111 + Math.floor(index / 8) * 91;
-    drawConnector(svg, x, y, value.slice(0, 7), { description: value });
+    drawConnector(svg, x, y, value.slice(0, 7), {
+      description: value,
+      portKey: `ou-${index + 1}`,
+      portLabel: value,
+    });
   });
   drawManualPortStrip(svg, node, 40, 315, 30);
   appendText(svg, 40, 337, `${node.meta?.ratio || "Relación no indicada"} · ${node.meta?.custom_ports?.length || 0} puertos manuales · referencias esquemáticas`, "front-footer");
@@ -267,6 +300,11 @@ function drawOdfFront(svg, node, showBuffers) {
       const cell = svgElement("g", {
         class: `front-odf-cell${dark ? " dark" : ""}${mapped ? " mapped" : ""}${bufferColor ? " buffer-marked" : ""}`,
       });
+      makePortInteractive(
+        cell,
+        `odf-r${sourceRowIndex + 1}-c${col + 1}`,
+        `Fila ${sourceRowIndex + 1} · puerto ${col + 1} · ${value || "sin dato"}`,
+      );
       cell.appendChild(svgElement("title", {}, `${value || "Sin dato"}${buffer ? ` · Buffer ${buffer}` : ""}${sourceCell ? ` · ${node.meta?.origin?.sheet}!${sourceCell}` : ""}`));
       cell.appendChild(svgElement("rect", {
         x, y, width: 62, height: 11, rx: 2, class: "front-odf-adapter",
@@ -288,6 +326,7 @@ function drawOdfFront(svg, node, showBuffers) {
     const cell = svgElement("g", {
       class: `front-odf-cell custom mapped${bufferColor ? " buffer-marked" : ""}`,
     });
+    makePortInteractive(cell, port.port_key, displayLabel);
     cell.appendChild(svgElement("title", {}, `${displayLabel} · puerto manual${buffer ? ` · Buffer ${buffer}` : ""}`));
     cell.appendChild(svgElement("rect", {
       x, y, width: 62, height: 11, rx: 2, class: "front-odf-adapter",
@@ -303,7 +342,7 @@ function drawOdfFront(svg, node, showBuffers) {
 export function renderDeviceFront(container, node, options = {}) {
   const svg = document.createElementNS(SVG_NS, "svg");
   svg.setAttribute("viewBox", `0 0 ${FRONT_WIDTH} ${FRONT_HEIGHT}`);
-  svg.setAttribute("role", "img");
+  svg.setAttribute("role", "group");
   svg.setAttribute("aria-label", `Vista frontal detallada esquemática de ${node.external_id}`);
   svg.classList.add("rack-front-svg", `front-${node.layer.toLowerCase()}`);
   if (options.zoom) {
@@ -322,6 +361,26 @@ export function renderDeviceFront(container, node, options = {}) {
   else if (node.layer === "EDFA") drawEdfaFront(svg, node);
   else if (node.layer === "CHASIS") drawChassisFront(svg, node);
   else drawOdfFront(svg, node, options.showBuffers);
+  for (const port of svg.querySelectorAll("[data-port-key]")) {
+    if (port.dataset.portKey === options.selectedPortKey) port.classList.add("route-port");
+  }
+  const selectPort = event => {
+    const port = event.target.closest("[data-port-key]");
+    if (!port || !svg.contains(port)) return;
+    options.onPortSelect?.({
+      nodeId: node.external_id,
+      portKey: port.dataset.portKey,
+      label: port.dataset.portLabel,
+    });
+  };
+  svg.addEventListener("click", selectPort);
+  svg.addEventListener("keydown", event => {
+    if (!["Enter", " "].includes(event.key)) return;
+    const port = event.target.closest("[data-port-key]");
+    if (!port || !svg.contains(port)) return;
+    event.preventDefault();
+    selectPort(event);
+  });
   container.replaceChildren(svg);
 }
 

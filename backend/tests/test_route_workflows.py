@@ -1,3 +1,4 @@
+import asyncio
 import os
 import tempfile
 import unittest
@@ -5,6 +6,8 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi.testclient import TestClient
+from openpyxl import load_workbook
+from sqlalchemy import delete
 
 from test_excel_import import create_workbook
 
@@ -15,6 +18,9 @@ os.environ["DATABASE_URL"] = (
 )
 
 from app.main import app
+from app.db import SessionLocal
+from app.ingest import restore_imported_edge_fanout
+from app.models import Edge
 
 
 class RouteWorkflowTests(unittest.TestCase):
@@ -41,6 +47,76 @@ class RouteWorkflowTests(unittest.TestCase):
                 "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
             ),
         }
+
+    def test_import_preserves_multiple_port_links_between_the_same_equipment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workbook_path = Path(directory) / "multi-port-route.xlsx"
+            create_workbook(workbook_path)
+            workbook = load_workbook(workbook_path)
+            workbook["EDFAS"].append(["OLT-1 SLOT 1 PON 2", "EDFA 1 COM 1:2"])
+            workbook["OLT"].append(["", "2:1\nSD01"])
+            workbook.save(workbook_path)
+            workbook.close()
+
+            form, files = self.upload_form(workbook_path)
+            imported = self.client.post("/api/v1/imports/apply", data=form, files=files)
+            self.assertEqual(imported.status_code, 200, imported.text)
+
+        nodes = self.client.get(
+            f"/api/v1/nodes?project_id={self.project_id}"
+        ).json()
+        node_ids = {node["external_id"]: node["id"] for node in nodes}
+        edges = self.client.get(
+            f"/api/v1/edges?project_id={self.project_id}"
+        ).json()
+        olt_to_edfa = [
+            edge for edge in edges
+            if edge["from_node"] == node_ids["OLT-1"]
+            and edge["to_node"] == node_ids["EDFA 1"]
+        ]
+        self.assertEqual(
+            {edge["label"] for edge in olt_to_edfa},
+            {"SLOT 1 · PON 1", "SLOT 1 · PON 2"},
+        )
+
+    def test_startup_repair_restores_missing_imported_port_links(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workbook_path = Path(directory) / "multi-port-route.xlsx"
+            create_workbook(workbook_path)
+            workbook = load_workbook(workbook_path)
+            workbook["EDFAS"].append(["OLT-1 SLOT 1 PON 2", "EDFA 1 COM 1:2"])
+            workbook["OLT"].append(["", "2:1\nSD01"])
+            workbook.save(workbook_path)
+            workbook.close()
+
+            form, files = self.upload_form(workbook_path)
+            imported = self.client.post("/api/v1/imports/apply", data=form, files=files)
+            self.assertEqual(imported.status_code, 200, imported.text)
+
+        edges = self.client.get(
+            f"/api/v1/edges?project_id={self.project_id}"
+        ).json()
+        missing_edge = next(edge for edge in edges if edge["label"] == "SLOT 1 · PON 2")
+
+        async def remove_imported_edge():
+            async with SessionLocal() as db:
+                await db.execute(delete(Edge).where(Edge.id == missing_edge["id"]))
+                await db.commit()
+
+        asyncio.run(remove_imported_edge())
+        asyncio.run(restore_imported_edge_fanout())
+
+        restored_edges = self.client.get(
+            f"/api/v1/edges?project_id={self.project_id}"
+        ).json()
+        olt_to_edfa = [
+            edge for edge in restored_edges
+            if edge["label"] in {"SLOT 1 · PON 1", "SLOT 1 · PON 2"}
+        ]
+        self.assertEqual(
+            {edge["label"] for edge in olt_to_edfa},
+            {"SLOT 1 · PON 1", "SLOT 1 · PON 2"},
+        )
 
     def test_route_move_is_audited_and_survives_excel_resync(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -91,6 +167,7 @@ class RouteWorkflowTests(unittest.TestCase):
             form, files = self.upload_form(workbook_path)
             resync = self.client.post("/api/v1/imports/apply", data=form, files=files)
             self.assertEqual(resync.status_code, 200, resync.text)
+            asyncio.run(restore_imported_edge_fanout())
             refreshed_nodes = self.client.get(
                 f"/api/v1/nodes?project_id={self.project_id}"
             ).json()
