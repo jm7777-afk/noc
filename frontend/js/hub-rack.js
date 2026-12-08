@@ -349,10 +349,24 @@ function layerDeviceSummary(node) {
   return `${node.meta?.rows?.length || 0} filas · ${node.anomalies?.darkCount || 0} oscuros`;
 }
 
-export function renderRackOverview(container, graph, selectedId, onSelect) {
+export function renderRackOverview(container, graph, selectedId, onSelect, query = "") {
   const fragment = document.createDocumentFragment();
+  const normalizedQuery = String(query).normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().trim();
+  let visibleCount = 0;
   for (const layer of RACK_LAYERS) {
-    const devices = graph.byLayer[layer.id] || [];
+    const devices = (graph.byLayer[layer.id] || []).filter(node => {
+      if (!normalizedQuery) return true;
+      const technical = node.meta?.technical || {};
+      return [
+        node.external_id,
+        node.label,
+        ...(node.feeders || []),
+        technical.rack,
+        technical.ru,
+      ].filter(Boolean).join(" ").normalize("NFD").replace(/[\u0300-\u036f]/g, "")
+        .toLocaleLowerCase().includes(normalizedQuery);
+    });
+    visibleCount += devices.length;
     const rack = document.createElement("section");
     rack.className = "logical-rack";
     const heading = document.createElement("header");
@@ -375,6 +389,12 @@ export function renderRackOverview(container, graph, selectedId, onSelect) {
     rails.setAttribute("aria-hidden", "true");
     const units = document.createElement("div");
     units.className = "logical-rack-units";
+    if (!devices.length) {
+      const empty = document.createElement("p");
+      empty.className = "rack-search-empty";
+      empty.textContent = normalizedQuery ? "Sin coincidencias." : "No hay equipos.";
+      units.appendChild(empty);
+    }
     for (const node of devices) {
       const unit = document.createElement("button");
       unit.type = "button";
@@ -408,4 +428,5 @@ export function renderRackOverview(container, graph, selectedId, onSelect) {
     fragment.appendChild(rack);
   }
   container.replaceChildren(fragment);
+  return visibleCount;
 }

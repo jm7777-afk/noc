@@ -1,0 +1,166 @@
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from uuid import uuid4
+
+from fastapi.testclient import TestClient
+
+from test_excel_import import create_workbook
+
+
+_DATABASE_DIRECTORY = tempfile.TemporaryDirectory(prefix="ftth-route-tests-")
+os.environ["DATABASE_URL"] = (
+    f"sqlite+aiosqlite:///{(Path(_DATABASE_DIRECTORY.name) / 'routes.db').as_posix()}"
+)
+
+from app.main import app
+
+
+class RouteWorkflowTests(unittest.TestCase):
+    def setUp(self):
+        self.client_context = TestClient(app)
+        self.client = self.client_context.__enter__()
+        response = self.client.post(
+            "/api/v1/projects",
+            json={"name": f"Route test {uuid4()}", "hub_name": "Test Hub"},
+        )
+        self.assertEqual(response.status_code, 201, response.text)
+        self.project_id = response.json()["id"]
+
+    def tearDown(self):
+        self.client_context.__exit__(None, None, None)
+
+    def upload_form(self, path: Path):
+        return {
+            "project_id": self.project_id,
+        }, {
+            "file": (
+                path.name,
+                path.read_bytes(),
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+            ),
+        }
+
+    def test_route_move_is_audited_and_survives_excel_resync(self):
+        with tempfile.TemporaryDirectory() as directory:
+            workbook_path = Path(directory) / "route.xlsx"
+            create_workbook(workbook_path)
+            form, files = self.upload_form(workbook_path)
+            applied = self.client.post("/api/v1/imports/apply", data=form, files=files)
+            self.assertEqual(applied.status_code, 200, applied.text)
+
+            nodes = self.client.get(
+                f"/api/v1/nodes?project_id={self.project_id}"
+            ).json()
+            olt = next(node for node in nodes if node["external_id"] == "OLT-1")
+            odf = next(node for node in nodes if node["external_id"] == "ODF 1")
+            olt_ports = self.client.get(
+                f"/api/v1/nodes/{olt['id']}/ports?project_id={self.project_id}"
+            ).json()
+            odf_ports = self.client.get(
+                f"/api/v1/nodes/{odf['id']}/ports?project_id={self.project_id}"
+            ).json()
+            old_edges = self.client.get(
+                f"/api/v1/edges?project_id={self.project_id}"
+            ).json()
+            old_link = next(
+                edge for edge in old_edges
+                if edge["from_node"] == olt["id"] and edge["to_node"] != odf["id"]
+            )
+
+            simulation = self.client.post(
+                "/api/v1/route-simulations/apply",
+                json={
+                    "project_id": self.project_id,
+                    "name": "Move OLT port",
+                    "from_node": olt["id"],
+                    "to_node": odf["id"],
+                    "from_port_key": olt_ports[0]["port_key"],
+                    "to_port_key": odf_ports[0]["port_key"],
+                    "label": "Moved route",
+                    "replace_edge_id": old_link["id"],
+                },
+            )
+            self.assertEqual(simulation.status_code, 201, simulation.text)
+            state = simulation.json()["state"]
+            self.assertEqual(state["status"], "applied")
+            self.assertEqual(state["before"]["to_node"], "EDFA 1")
+            self.assertEqual(state["after"]["to_node"], "ODF 1")
+
+            form, files = self.upload_form(workbook_path)
+            resync = self.client.post("/api/v1/imports/apply", data=form, files=files)
+            self.assertEqual(resync.status_code, 200, resync.text)
+            refreshed_nodes = self.client.get(
+                f"/api/v1/nodes?project_id={self.project_id}"
+            ).json()
+            refreshed_ids = {
+                node["external_id"]: node["id"]
+                for node in refreshed_nodes
+            }
+            edges = self.client.get(
+                f"/api/v1/edges?project_id={self.project_id}"
+            ).json()
+            self.assertFalse(any(
+                edge["from_node"] == refreshed_ids["OLT-1"]
+                and edge["to_node"] == refreshed_ids["EDFA 1"]
+                for edge in edges
+            ))
+            self.assertTrue(any(
+                edge["is_manual"]
+                and edge["from_node"] == refreshed_ids["OLT-1"]
+                and edge["to_node"] == refreshed_ids["ODF 1"]
+                for edge in edges
+            ))
+            history = self.client.get(
+                f"/api/v1/simulations?project_id={self.project_id}"
+            ).json()
+            self.assertEqual(len(history), 1)
+
+    def test_bulk_port_update_changes_only_selected_ports(self):
+        node_response = self.client.post(
+            "/api/v1/nodes",
+            json={
+                "project_id": self.project_id,
+                "external_id": "ODF-BULK",
+                "layer": "ODF",
+            },
+        )
+        self.assertEqual(node_response.status_code, 201, node_response.text)
+        node_id = node_response.json()["id"]
+        first = self.client.post(
+            f"/api/v1/nodes/{node_id}/ports?project_id={self.project_id}",
+            json={"label": "Hilo 1"},
+        ).json()
+        second = self.client.post(
+            f"/api/v1/nodes/{node_id}/ports?project_id={self.project_id}",
+            json={"label": "Hilo 2"},
+        ).json()
+        third = self.client.post(
+            f"/api/v1/nodes/{node_id}/ports?project_id={self.project_id}",
+            json={"label": "Hilo 3"},
+        ).json()
+
+        response = self.client.patch(
+            f"/api/v1/nodes/{node_id}/ports/bulk?project_id={self.project_id}",
+            json={
+                "port_keys": [first["port_key"], second["port_key"]],
+                "status": "in_service",
+                "alias_prefix": "FEEDER",
+                "buffer": "MORA",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        updated = {port["port_key"]: port for port in response.json()}
+        self.assertEqual(updated[first["port_key"]]["alias"], "FEEDER 1")
+        self.assertEqual(updated[second["port_key"]]["buffer"], "MORA")
+        unchanged = self.client.get(
+            f"/api/v1/nodes/{node_id}/ports?project_id={self.project_id}"
+        ).json()
+        third_port = next(port for port in unchanged if port["port_key"] == third["port_key"])
+        self.assertEqual(third_port["status"], "unknown")
+        self.assertIsNone(third_port["buffer"])
+
+
+if __name__ == "__main__":
+    unittest.main()

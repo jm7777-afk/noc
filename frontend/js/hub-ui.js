@@ -2,8 +2,8 @@ import {
   PROJECT_ID,
   analyzeExcelImport,
   applyExcelImport,
+  applyRouteSimulation,
   checkApi,
-  createManualEdge,
   createNode as createProjectNode,
   createPort,
   createProject as createNocProject,
@@ -15,14 +15,16 @@ import {
   fetchPorts,
   fetchNodes,
   fetchProjects,
+  fetchSimulations,
   updatePort,
+  updatePortsBulk,
   updateNodeTechnical,
   updateProject,
-} from "./hub-api.js?v=20261213";
-import { buildGraph, filterGraph, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261213";
-import { renderGraph } from "./hub-render.js?v=20261213";
-import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261213";
-import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261213";
+} from "./hub-api.js?v=20261214";
+import { buildGraph, filterGraph, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261215";
+import { renderGraph } from "./hub-render.js?v=20261215";
+import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
+import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261214";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -49,12 +51,20 @@ const els = {
   inspectorBody: byId("insp-body"),
   rackPreview: byId("rack-preview"),
   route: byId("route-chain"),
+  routeReview: byId("route-review"),
+  routeReviewCount: byId("route-review-count"),
+  routeReviewPosition: byId("route-review-position"),
+  routeReviewSteps: byId("route-review-steps"),
+  routeStepPrevious: byId("btn-route-step-previous"),
+  routeStepNext: byId("btn-route-step-next"),
+  diagramHint: byId("diagram-selection-hint"),
   toast: byId("toast"),
   modal: byId("matrix-view"),
   matrix: byId("matrix-content"),
   matrixCount: byId("inventory-row-count"),
   rackModal: byId("rack-view"),
   rackLayout: byId("rack-layout"),
+  rackSearch: byId("rack-search-input"),
   rackSelected: byId("rack-selected-label"),
   rackTotal: byId("rack-total-label"),
   importModal: byId("import-history-view"),
@@ -77,6 +87,8 @@ const els = {
   devicePortList: byId("device-port-list"),
   devicePortCount: byId("device-port-count"),
   devicePortSearch: byId("device-port-search"),
+  devicePortBulkForm: byId("device-port-bulk-form"),
+  devicePortBulkBuffer: byId("device-port-bulk-buffer"),
   devicePortCreateForm: byId("device-port-create-form"),
   deviceBufferModeWrap: byId("device-buffer-mode-wrap"),
   deviceBufferMode: byId("device-buffer-mode"),
@@ -84,7 +96,11 @@ const els = {
   manualLinkSourcePort: byId("manual-link-source-port"),
   manualLinkTargetNode: byId("manual-link-target-node"),
   manualLinkTargetPort: byId("manual-link-target-port"),
+  manualLinkReplaceEdge: byId("manual-link-replace-edge"),
   manualLinkList: byId("manual-link-list"),
+  routeChangeHistory: byId("route-change-history"),
+  routeSimulationPreview: byId("route-simulation-preview"),
+  routeSimulationSummary: byId("route-simulation-summary"),
   projectSelector: byId("noc-selector"),
   nocSettings: byId("noc-settings-view"),
   nocProfileForm: byId("noc-profile-form"),
@@ -96,16 +112,19 @@ let sourceGraph = null;
 let visibleGraph = null;
 let graphControls = null;
 let selectedNodeId = null;
+let routeSteps = [];
 let currentTab = "feeders";
 let viewMode = "physical";
 let searchTimer = null;
 let toastTimer = null;
 let importHistory = [];
+let routeSimulations = [];
 let excelImportPreview = null;
 let currentProjectId = localStorage.getItem("noc-project-id") || PROJECT_ID;
 let projects = [];
 let devicePorts = [];
 let deviceZoom = 1;
+let pendingRouteSimulation = null;
 
 function toast(message, duration = 3000) {
   els.toast.textContent = message;
@@ -125,7 +144,63 @@ function filters() {
     layer: els.layer.value,
     feeder: els.feeder.value,
     anomaly: els.anomaly.value,
+    route: Object.fromEntries([
+      "olt", "slot", "pon", "edfa", "com", "chasis", "chasis-slot",
+      "splitter", "odf", "odf-feeder", "buffer", "hilo",
+    ].map(key => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), byId(`route-${key}`).value.trim()])),
   };
+}
+
+function hasActiveFilters(activeFilters) {
+  return Boolean(
+    activeFilters.query
+    || activeFilters.layer
+    || activeFilters.feeder
+    || activeFilters.anomaly
+    || Object.values(activeFilters.route).some(Boolean),
+  );
+}
+
+function orderedRouteNodes(graph) {
+  const layerOrder = new Map([["OLT", 0], ["EDFA", 1], ["CHASIS", 2], ["ODF", 3]]);
+  return [...graph.nodes].sort((a, b) =>
+    (layerOrder.get(a.layer) ?? 4) - (layerOrder.get(b.layer) ?? 4)
+    || a.external_id.localeCompare(b.external_id, undefined, { numeric: true, sensitivity: "base" }),
+  );
+}
+
+function renderRouteReview(active) {
+  const visible = active && routeSteps.length > 0;
+  els.routeReview.classList.toggle("hidden", !visible);
+  if (!visible) return;
+
+  const currentIndex = routeSteps.findIndex(node => node.external_id === selectedNodeId);
+  els.routeReviewCount.textContent = `${routeSteps.length} equipos · ${visibleGraph.edges.length} enlaces`;
+  els.routeReviewPosition.textContent = currentIndex < 0
+    ? `0 / ${routeSteps.length} · Selecciona un equipo`
+    : `${currentIndex + 1} / ${routeSteps.length} · ${routeSteps[currentIndex].external_id}`;
+  els.routeStepPrevious.disabled = currentIndex <= 0;
+  els.routeStepNext.disabled = currentIndex === routeSteps.length - 1;
+
+  const buttons = routeSteps.map((node, index) => {
+    const button = document.createElement("button");
+    button.type = "button";
+    button.className = "route-step-chip";
+    button.setAttribute("aria-label", `Paso ${index + 1} de ${routeSteps.length}: ${node.layer} ${node.external_id}`);
+    if (node.external_id === selectedNodeId) button.setAttribute("aria-current", "step");
+    const layer = document.createElement("small");
+    layer.textContent = `${String(index + 1).padStart(2, "0")} · ${node.layer}`;
+    const name = document.createElement("strong");
+    name.textContent = node.external_id;
+    button.append(layer, name);
+    button.addEventListener("click", () => selectNode(node));
+    return button;
+  });
+  els.routeReviewSteps.replaceChildren(...buttons);
+  els.routeReviewSteps.querySelector('[aria-current="step"]')?.scrollIntoView({
+    block: "nearest",
+    inline: "nearest",
+  });
 }
 
 function updateSummary(graph) {
@@ -333,7 +408,13 @@ function showRoute(node) {
     }
     const step = document.createElement("span");
     step.className = "route-step";
-    step.textContent = id;
+    const incoming = index
+      ? sourceGraph.edges.find(edge => edge.from === path[index - 1] && edge.to === id)
+      : null;
+    const portTrace = incoming
+      ? [incoming.label, incoming.to_port_label].filter(Boolean).join(" · ")
+      : "";
+    step.textContent = portTrace ? `${id} (${portTrace})` : id;
     text.appendChild(step);
   });
   if (downstream > 0) {
@@ -346,7 +427,10 @@ function showRoute(node) {
 
 function render() {
   if (!sourceGraph) return;
-  visibleGraph = filterGraph(sourceGraph, filters());
+  const activeFilters = filters();
+  const routeActive = hasActiveFilters(activeFilters);
+  visibleGraph = filterGraph(sourceGraph, activeFilters);
+  routeSteps = orderedRouteNodes(visibleGraph);
   if (selectedNodeId && !visibleGraph.byExternal.has(selectedNodeId)) {
     selectedNodeId = null;
     showInspector(null);
@@ -358,12 +442,19 @@ function render() {
   els.subtitle.textContent = viewMode === "physical"
     ? "Vista de equipos y terminaciones por capa"
     : "Flujo de señal y trazabilidad entre capas";
+  els.diagramHint.textContent = routeActive
+    ? visibleGraph.nodes.length
+      ? "Trazado resaltado · selecciona un equipo para revisar sus datos"
+      : "Sin coincidencias · ajusta los criterios de búsqueda"
+    : "Selecciona un equipo para inspeccionar su ruta";
   graphControls = renderGraph(els.diagram, visibleGraph, {
     selected: selectedNodeId,
     mode: viewMode,
+    routeActive,
     onSelect: selectNode,
     onZoomChange: zoom => { byId("btn-zoom-reset").textContent = `${Math.round(zoom * 100)}%`; },
   });
+  renderRouteReview(routeActive);
   if (node) showInspector(node);
   if (!els.modal.classList.contains("hidden")) renderInventory();
   if (!els.rackModal.classList.contains("hidden")) renderRackView();
@@ -393,14 +484,38 @@ function selectNode(node, resetFilters = false) {
   render();
 }
 
+function moveRouteStep(direction) {
+  if (!routeSteps.length) return;
+  const currentIndex = routeSteps.findIndex(node => node.external_id === selectedNodeId);
+  const nextIndex = currentIndex < 0
+    ? 0
+    : Math.max(0, Math.min(routeSteps.length - 1, currentIndex + direction));
+  selectNode(routeSteps[nextIndex]);
+}
+
+function setActiveNavigation(view) {
+  document.querySelectorAll(".primary-nav [data-view]").forEach(button => {
+    const active = button.dataset.view === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+}
+
 function renderRackView() {
   if (!sourceGraph) return;
-  renderRackOverview(els.rackLayout, sourceGraph, selectedNodeId, node => selectNode(node, true));
+  const visibleCount = renderRackOverview(
+    els.rackLayout,
+    sourceGraph,
+    selectedNodeId,
+    node => selectNode(node, true),
+    els.rackSearch.value,
+  );
   const selected = selectedNodeId ? sourceGraph.byExternal.get(selectedNodeId) : null;
   els.rackSelected.textContent = selected
     ? `Equipo resaltado: ${selected.external_id} · ${selected.layer}`
     : "Selecciona un equipo para resaltarlo en el rack lógico.";
-  els.rackTotal.textContent = `${sourceGraph.nodes.length} equipos · 4 grupos funcionales`;
+  els.rackTotal.textContent = `${visibleCount} de ${sourceGraph.nodes.length} equipos · racks lógicos`;
   if (selected) {
     els.rackLayout.querySelector(".logical-rack-unit.selected")?.scrollIntoView({ block: "nearest", inline: "nearest" });
   }
@@ -461,12 +576,19 @@ function renderPortOptions(select, ports, emptyLabel) {
   select.replaceChildren(...options);
 }
 
-function renderDevicePorts(ports, node) {
+function filteredDevicePorts(ports) {
   const query = els.devicePortSearch.value.trim().toLocaleLowerCase();
-  const visible = ports.filter(port => [
+  return ports.filter(port => [
     port.label, port.alias, port.status, port.notes, port.buffer, port.source,
   ].join(" ").toLocaleLowerCase().includes(query));
-  els.devicePortCount.textContent = `${ports.length} puertos`;
+}
+
+function renderDevicePorts(ports, node) {
+  const visible = filteredDevicePorts(ports);
+  els.devicePortCount.textContent = `${visible.length}/${ports.length} puertos`;
+  els.devicePortBulkBuffer.classList.toggle("hidden", node.layer !== "ODF");
+  els.devicePortBulkForm.querySelector('button[type="submit"]').textContent =
+    `Aplicar a ${visible.length} visibles`;
   if (!visible.length) {
     const empty = document.createElement("p");
     empty.className = "device-port-empty";
@@ -601,6 +723,42 @@ function renderManualLinks(node) {
   els.manualLinkList.replaceChildren(fragment);
 }
 
+function renderRouteHistory(node) {
+  const history = routeSimulations
+    .filter(simulation => {
+      const state = simulation.state || {};
+      if (state.status !== "applied") return false;
+      if (!node) return true;
+      return [state.before?.from_node, state.before?.to_node, state.after?.from_node, state.after?.to_node]
+        .includes(node.external_id);
+    })
+    .slice(0, 10);
+  if (!history.length) {
+    const empty = document.createElement("p");
+    empty.className = "route-history-empty";
+    empty.textContent = "Los cambios confirmados aparecerán aquí.";
+    els.routeChangeHistory.replaceChildren(empty);
+    return;
+  }
+  const items = history.map(simulation => {
+    const item = document.createElement("article");
+    item.className = "route-history-item";
+    const title = document.createElement("strong");
+    title.textContent = simulation.name;
+    const when = document.createElement("small");
+    when.textContent = simulation.created_at
+      ? new Date(simulation.created_at).toLocaleString("es")
+      : "Fecha no disponible";
+    const before = simulation.state.before;
+    const after = simulation.state.after || {};
+    const change = document.createElement("span");
+    change.textContent = `${before ? `${before.from_node} → ${before.to_node}` : "Sin conexión previa"} ⇒ ${after.from_node} · ${after.from_port_key} → ${after.to_node} · ${after.to_port_key}`;
+    item.append(title, when, change);
+    return item;
+  });
+  els.routeChangeHistory.replaceChildren(...items);
+}
+
 async function loadTargetPortOptions() {
   const target = sourceGraph?.byExternal.get(els.manualLinkTargetNode.value);
   if (!target) {
@@ -629,12 +787,22 @@ function populateManualLinkForm(node, ports) {
   placeholder.value = "";
   placeholder.textContent = targets.length ? "Selecciona equipo destino" : "Agrega otro equipo primero";
   els.manualLinkTargetNode.replaceChildren(placeholder, ...options);
+  const replaceOptions = [new Option("No reemplazar · agregar segmento", "")];
+  for (const edge of sourceGraph.edges.filter(item => item.from === node.external_id || item.to === node.external_id)) {
+    const option = new Option(
+      `${edge.is_manual ? "Manual" : "Excel"} · ${edge.from} → ${edge.to}${edge.label ? ` · ${edge.label}` : ""}`,
+      edge.id,
+    );
+    replaceOptions.push(option);
+  }
+  els.manualLinkReplaceEdge.replaceChildren(...replaceOptions);
   renderPortOptions(els.manualLinkTargetPort, [], "Selecciona un equipo");
   if (targets.length) {
     els.manualLinkTargetNode.value = targets[0].external_id;
     loadTargetPortOptions();
   }
   renderManualLinks(node);
+  renderRouteHistory(node);
 }
 
 async function openDeviceDetail() {
@@ -716,6 +884,49 @@ async function savePortConfiguration(event) {
   }
 }
 
+async function applyBulkPortConfiguration(event) {
+  event.preventDefault();
+  const node = sourceGraph?.byExternal.get(selectedNodeId);
+  if (!node) return;
+  const values = Object.fromEntries(new FormData(els.devicePortBulkForm).entries());
+  const visiblePorts = filteredDevicePorts(devicePorts);
+  const aliasPrefix = String(values.alias_prefix || "").trim();
+  const status = values.status || null;
+  const buffer = node.layer === "ODF" ? values.buffer || null : null;
+  if (!status && !buffer && !aliasPrefix) {
+    toast("Selecciona al menos un cambio para aplicar a los puertos visibles.");
+    return;
+  }
+  if (!visiblePorts.length) {
+    toast("No hay puertos visibles para actualizar.");
+    return;
+  }
+  const submit = els.devicePortBulkForm.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  submit.textContent = "Guardando...";
+  try {
+    await updatePortsBulk(currentProjectId, node.id, {
+      port_keys: visiblePorts.map(port => port.port_key),
+      status,
+      alias_prefix: aliasPrefix || null,
+      buffer,
+    });
+    const selected = node.external_id;
+    if (await loadData()) {
+      selectedNodeId = selected;
+      render();
+      await openDeviceDetail();
+      toast(`Actualizados ${visiblePorts.length} puertos de ${node.external_id}`);
+    }
+  } catch (error) {
+    console.error(error);
+    toast(`No se pudieron actualizar los puertos: ${error.message}`, 5000);
+  } finally {
+    submit.disabled = false;
+    submit.textContent = `Aplicar a ${filteredDevicePorts(devicePorts).length} visibles`;
+  }
+}
+
 async function addCustomPort(event) {
   event.preventDefault();
   const node = sourceGraph?.byExternal.get(selectedNodeId);
@@ -749,31 +960,84 @@ async function removeCustomPort(portKey) {
   }
 }
 
-async function createLinkFromForm(event) {
+function proposeRouteChange(event) {
   event.preventDefault();
   const source = sourceGraph?.byExternal.get(selectedNodeId);
   const values = Object.fromEntries(new FormData(els.manualLinkForm).entries());
   const target = sourceGraph?.byExternal.get(values.to_node);
   if (!source || !target) return;
+  const replaced = values.replace_edge_id
+    ? sourceGraph.edges.find(edge => edge.id === values.replace_edge_id)
+    : null;
+  const sourcePort = devicePorts.find(port => port.port_key === values.from_port_key);
+  const targetPort = els.manualLinkTargetPort.selectedOptions[0];
+  pendingRouteSimulation = {
+    project_id: currentProjectId,
+    name: `Mudanza ${source.external_id} → ${target.external_id}`,
+    from_node: source.id,
+    to_node: target.id,
+    from_port_key: values.from_port_key,
+    to_port_key: values.to_port_key,
+    label: values.label.trim() || null,
+    replace_edge_id: values.replace_edge_id || null,
+    sourceExternalId: source.external_id,
+    targetExternalId: target.external_id,
+    sourcePortLabel: sourcePort?.alias || sourcePort?.label || values.from_port_key,
+    targetPortLabel: targetPort?.textContent || values.to_port_key,
+    replaced,
+  };
+  els.routeSimulationSummary.replaceChildren();
+  const before = document.createElement("p");
+  before.textContent = replaced
+    ? `ANTES: ${replaced.from} · ${replaced.from_port_label || replaced.label || "enlace"} → ${replaced.to} · ${replaced.to_port_label || replaced.label || "enlace"}`
+    : "ANTES: No se retirará ningún enlace.";
+  const after = document.createElement("p");
+  after.textContent = `DESPUÉS: ${source.external_id} · ${pendingRouteSimulation.sourcePortLabel} → ${target.external_id} · ${pendingRouteSimulation.targetPortLabel}${pendingRouteSimulation.label ? ` · ${pendingRouteSimulation.label}` : ""}`;
+  const note = document.createElement("p");
+  note.textContent = replaced?.is_manual
+    ? "Al confirmar, se reemplazará el enlace manual seleccionado."
+    : replaced
+      ? "Al confirmar, se ocultará esa relación importada y prevalecerá la conexión manual. La fuente original y su auditoría se conservan."
+      : "Al confirmar, se agrega este segmento a la ruta. Comprueba que los puertos seleccionados son los correctos.";
+  els.routeSimulationSummary.append(before, after, note);
+  els.routeSimulationPreview.classList.remove("hidden");
+}
+
+async function applyPendingRouteSimulation() {
+  if (!pendingRouteSimulation) return;
+  const change = pendingRouteSimulation;
+  const applyButton = byId("btn-apply-route-simulation");
+  applyButton.disabled = true;
   try {
-    await createManualEdge({
-      project_id: currentProjectId,
-      from_node: source.id,
-      to_node: target.id,
-      from_port_key: values.from_port_key,
-      to_port_key: values.to_port_key,
-      label: values.label,
+    const result = await applyRouteSimulation({
+      project_id: change.project_id,
+      name: change.name,
+      from_node: change.from_node,
+      to_node: change.to_node,
+      from_port_key: change.from_port_key,
+      to_port_key: change.to_port_key,
+      label: change.label,
+      replace_edge_id: change.replace_edge_id,
     });
+    pendingRouteSimulation = null;
+    els.routeSimulationPreview.classList.add("hidden");
     if (await loadData()) {
-      selectedNodeId = source.external_id;
+      selectedNodeId = change.sourceExternalId;
       render();
       await openDeviceDetail();
-      toast(`Enlace manual creado: ${source.external_id} → ${target.external_id}`);
+      toast(`Cambio aplicado y auditado: ${result.name}`, 5000);
     }
   } catch (error) {
     console.error(error);
-    toast(`No se pudo crear el enlace: ${error.message}`, 5000);
+    toast(`No se pudo aplicar la simulación: ${error.message}`, 5000);
+  } finally {
+    applyButton.disabled = false;
   }
+}
+
+function cancelPendingRouteSimulation() {
+  pendingRouteSimulation = null;
+  els.routeSimulationPreview.classList.add("hidden");
 }
 
 async function removeManualLink(edgeId) {
@@ -1048,14 +1312,16 @@ async function loadData() {
     }
     localStorage.setItem("noc-project-id", currentProjectId);
     syncProjectSelector();
-    const [nodes, edges, feeders, imports] = await Promise.all([
+    const [nodes, edges, feeders, imports, simulations] = await Promise.all([
       fetchNodes(currentProjectId),
       fetchEdges(currentProjectId),
       fetchFeeders(currentProjectId),
       fetchImports(currentProjectId),
+      fetchSimulations(currentProjectId),
       checkApi(),
     ]);
     importHistory = imports;
+    routeSimulations = simulations;
     sourceGraph = buildGraph(nodes, edges, feeders);
     fillFeederOptions(sourceGraph);
     updateSummary(sourceGraph);
@@ -1162,6 +1428,17 @@ els.resetFilters.addEventListener("click", () => {
   els.layer.value = "";
   els.feeder.value = "";
   els.anomaly.value = "";
+  document.querySelectorAll(".route-filter-grid input").forEach(input => { input.value = ""; });
+  render();
+});
+document.querySelectorAll(".route-filter-grid input").forEach(input => {
+  input.addEventListener("input", () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(render, 180);
+  });
+});
+byId("btn-reset-route-filters").addEventListener("click", () => {
+  document.querySelectorAll(".route-filter-grid input").forEach(input => { input.value = ""; });
   render();
 });
 document.querySelectorAll("[data-layer-short]").forEach(button => {
@@ -1170,23 +1447,43 @@ document.querySelectorAll("[data-layer-short]").forEach(button => {
     setLayer(value);
   });
 });
+byId("nav-topology").addEventListener("click", () => {
+  els.modal.classList.add("hidden");
+  els.rackModal.classList.add("hidden");
+  els.importModal.classList.add("hidden");
+  setActiveNavigation("topology");
+});
+byId("function-menu").addEventListener("click", event => {
+  const button = event.target.closest("[data-menu-target]");
+  if (!button) return;
+  byId("function-menu").open = false;
+  byId(button.dataset.menuTarget)?.click();
+});
 byId("nav-inventory").addEventListener("click", () => {
+  setActiveNavigation("inventory");
   currentTab = "feeders";
   els.modal.classList.remove("hidden");
   document.querySelectorAll(".tab-btn").forEach(button => button.classList.toggle("active", button.dataset.tab === currentTab));
   renderInventory();
 });
 byId("nav-alerts").addEventListener("click", () => {
+  setActiveNavigation("alerts");
   els.anomaly.value = "alerts";
   render();
 });
-byId("btn-close-matrix").addEventListener("click", () => els.modal.classList.add("hidden"));
+byId("btn-close-matrix").addEventListener("click", () => {
+  els.modal.classList.add("hidden");
+  setActiveNavigation("topology");
+});
+els.routeStepPrevious.addEventListener("click", () => moveRouteStep(-1));
+els.routeStepNext.addEventListener("click", () => moveRouteStep(1));
 byId("btn-open-rack").addEventListener("click", () => {
   els.modal.classList.add("hidden");
   els.rackModal.classList.remove("hidden");
   renderRackView();
 });
 byId("btn-close-rack").addEventListener("click", () => els.rackModal.classList.add("hidden"));
+els.rackSearch.addEventListener("input", renderRackView);
 byId("btn-import-history").addEventListener("click", () => {
   els.modal.classList.add("hidden");
   els.rackModal.classList.add("hidden");
@@ -1235,8 +1532,11 @@ els.devicePortSearch.addEventListener("input", () => {
   const node = sourceGraph?.byExternal.get(selectedNodeId);
   if (node) renderDevicePorts(devicePorts, node);
 });
+els.devicePortBulkForm.addEventListener("submit", applyBulkPortConfiguration);
 els.devicePortCreateForm.addEventListener("submit", addCustomPort);
-els.manualLinkForm.addEventListener("submit", createLinkFromForm);
+els.manualLinkForm.addEventListener("submit", proposeRouteChange);
+byId("btn-apply-route-simulation").addEventListener("click", applyPendingRouteSimulation);
+byId("btn-cancel-route-simulation").addEventListener("click", cancelPendingRouteSimulation);
 els.manualLinkTargetNode.addEventListener("change", loadTargetPortOptions);
 byId("btn-close-device-detail").addEventListener("click", () => {
   els.deviceModal.classList.add("hidden");

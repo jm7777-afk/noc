@@ -87,6 +87,17 @@ class NodePortCreate(BaseModel):
     label: str = Field(min_length=1, max_length=120)
 
 
+class NodePortsBulkUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    port_keys: list[str] = Field(min_length=1, max_length=500)
+    status: Literal["unknown", "in_service", "reserved", "out_of_service"] | None = None
+    alias_prefix: str | None = Field(default=None, max_length=80)
+    buffer: Literal[
+        "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
+        "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
+    ] | None = None
+
+
 class ManualEdgeCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     project_id: str
@@ -95,6 +106,18 @@ class ManualEdgeCreate(BaseModel):
     from_port_key: str = Field(min_length=1, max_length=120)
     to_port_key: str = Field(min_length=1, max_length=120)
     label: str | None = Field(default=None, max_length=200)
+
+
+class RouteSimulationApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str
+    name: str = Field(min_length=1, max_length=120)
+    from_node: str
+    to_node: str
+    from_port_key: str = Field(min_length=1, max_length=120)
+    to_port_key: str = Field(min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=200)
+    replace_edge_id: str | None = None
 
 
 class SimulationIn(BaseModel):

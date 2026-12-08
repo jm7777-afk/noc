@@ -21,16 +21,19 @@ from app.schemas import (
     NodeOut,
     NodePortCreate,
     NodePortUpdate,
+    NodePortsBulkUpdate,
     NodeTechnicalUpdate,
     ManualEdgeCreate,
     ProjectCreate,
     ProjectOut,
     ProjectUpdate,
+    RouteSimulationApply,
     SimulationIn,
     SimulationOut,
 )
 from app import crud
-from app.models import Edge, ImportBatch, Node, Project
+from app.ingest import imported_edge_key
+from app.models import Edge, ImportBatch, Node, Project, Simulation
 from app.ports import list_node_ports
 from scripts.build_hub_data import parse_workbook
 
@@ -251,6 +254,45 @@ async def create_node_port(
     return next(port for port in list_node_ports(node) if port["port_key"] == port_key)
 
 
+@app.patch("/api/v1/nodes/{node_id}/ports/bulk")
+async def bulk_update_node_ports(
+    node_id: str,
+    project_id: str,
+    payload: NodePortsBulkUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    alias_prefix = payload.alias_prefix.strip() if payload.alias_prefix else ""
+    if payload.status is None and not alias_prefix and payload.buffer is None:
+        raise HTTPException(422, "Select a status, alias prefix, or buffer color to apply")
+    if payload.buffer is not None and node.layer != "ODF":
+        raise HTTPException(422, "Buffer colors can only be assigned to ODF ports")
+
+    ports = list_node_ports(node)
+    ports_by_key = {port["port_key"]: port for port in ports}
+    if len(set(payload.port_keys)) != len(payload.port_keys):
+        raise HTTPException(422, "Port list contains duplicates")
+    if any(key not in ports_by_key for key in payload.port_keys):
+        raise HTTPException(404, "One or more selected ports do not exist on this equipment")
+
+    meta = dict(node.meta or {})
+    overrides = dict(meta.get("port_overrides", {}))
+    for index, port_key in enumerate(payload.port_keys, start=1):
+        current = ports_by_key[port_key]
+        overrides[port_key] = {
+            "status": payload.status or current["status"],
+            "alias": f"{alias_prefix} {index}" if alias_prefix else current["alias"],
+            "notes": current["notes"],
+            "buffer": payload.buffer if payload.buffer is not None else current["buffer"],
+        }
+    meta["port_overrides"] = overrides
+    node.meta = meta
+    await db.commit()
+    return [port for port in list_node_ports(node) if port["port_key"] in set(payload.port_keys)]
+
+
 @app.patch("/api/v1/nodes/{node_id}/ports/{port_key}")
 async def update_node_port(
     node_id: str,
@@ -365,6 +407,121 @@ async def create_manual_edge(payload: ManualEdgeCreate, db: AsyncSession = Depen
     await db.commit()
     await db.refresh(edge)
     return edge
+
+
+@app.post("/api/v1/route-simulations/apply", response_model=SimulationOut, status_code=201)
+async def apply_route_simulation(
+    payload: RouteSimulationApply,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, payload.project_id)
+    if not project:
+        raise HTTPException(404, "NOC not found")
+    source = await crud.get_project_node(db, payload.project_id, payload.from_node)
+    destination = await crud.get_project_node(db, payload.project_id, payload.to_node)
+    if not source or not destination:
+        raise HTTPException(404, "Both equipment endpoints must belong to this NOC")
+    if source.id == destination.id:
+        raise HTTPException(422, "A route must connect two different pieces of equipment")
+    if not any(port["port_key"] == payload.from_port_key for port in list_node_ports(source)):
+        raise HTTPException(422, "Source port does not exist on this equipment")
+    if not any(port["port_key"] == payload.to_port_key for port in list_node_ports(destination)):
+        raise HTTPException(422, "Destination port does not exist on this equipment")
+
+    replaced_edge = None
+    if payload.replace_edge_id:
+        result = await db.execute(select(Edge).where(
+            Edge.id == payload.replace_edge_id,
+            Edge.project_id == payload.project_id,
+        ))
+        replaced_edge = result.scalar_one_or_none()
+        if not replaced_edge:
+            raise HTTPException(409, "The connection selected for replacement no longer exists")
+
+    port_usage = await db.execute(select(Edge).where(
+        Edge.project_id == payload.project_id,
+        Edge.is_manual.is_(True),
+        (
+            ((Edge.from_node == source.id) & (Edge.from_port_key == payload.from_port_key))
+            | ((Edge.to_node == source.id) & (Edge.to_port_key == payload.from_port_key))
+            | ((Edge.from_node == destination.id) & (Edge.from_port_key == payload.to_port_key))
+            | ((Edge.to_node == destination.id) & (Edge.to_port_key == payload.to_port_key))
+        ),
+    ))
+    conflicting_edges = [
+        edge for edge in port_usage.scalars().all()
+        if replaced_edge is None or edge.id != replaced_edge.id
+    ]
+    if conflicting_edges:
+        raise HTTPException(409, "One of the selected ports already has a manual connection")
+
+    duplicate = await db.execute(select(Edge.id).where(
+        Edge.project_id == payload.project_id,
+        Edge.is_manual.is_(True),
+        Edge.from_node == source.id,
+        Edge.to_node == destination.id,
+        Edge.from_port_key == payload.from_port_key,
+        Edge.to_port_key == payload.to_port_key,
+        Edge.id != (replaced_edge.id if replaced_edge else ""),
+    ))
+    if duplicate.scalar_one_or_none():
+        raise HTTPException(409, "This connection already exists")
+
+    before = None
+    config = dict(project.config or {})
+    suppressed = set(config.get("suppressed_import_edges", []))
+    if replaced_edge:
+        old_source = await crud.get_project_node(db, payload.project_id, replaced_edge.from_node)
+        old_destination = await crud.get_project_node(db, payload.project_id, replaced_edge.to_node)
+        if old_source and old_destination:
+            before = {
+                "from_node": old_source.external_id,
+                "from_port_key": replaced_edge.from_port_key,
+                "to_node": old_destination.external_id,
+                "to_port_key": replaced_edge.to_port_key,
+                "label": replaced_edge.label,
+                "is_manual": replaced_edge.is_manual,
+            }
+            if not replaced_edge.is_manual:
+                suppressed.add(imported_edge_key(
+                    old_source.external_id,
+                    old_destination.external_id,
+                    replaced_edge.label,
+                ))
+        await db.delete(replaced_edge)
+
+    config["suppressed_import_edges"] = sorted(suppressed)
+    project.config = config
+    edge = Edge(
+        project_id=payload.project_id,
+        from_node=source.id,
+        to_node=destination.id,
+        from_port_key=payload.from_port_key,
+        to_port_key=payload.to_port_key,
+        label=payload.label.strip() if payload.label and payload.label.strip() else None,
+        is_manual=True,
+    )
+    db.add(edge)
+    simulation = Simulation(
+        project_id=payload.project_id,
+        name=payload.name.strip(),
+        state={
+            "status": "applied",
+            "operation": "move_connection" if before else "add_connection",
+            "before": before,
+            "after": {
+                "from_node": source.external_id,
+                "from_port_key": payload.from_port_key,
+                "to_node": destination.external_id,
+                "to_port_key": payload.to_port_key,
+                "label": edge.label,
+            },
+        },
+    )
+    db.add(simulation)
+    await db.commit()
+    await db.refresh(simulation)
+    return simulation
 
 
 @app.delete("/api/v1/edges/{edge_id}", status_code=204)
@@ -523,6 +680,20 @@ async def list_imports(project_id: str, db: AsyncSession = Depends(get_session))
 @app.post("/api/v1/simulations", response_model=SimulationOut, status_code=201)
 async def save_simulation(payload: SimulationIn, db: AsyncSession = Depends(get_session)):
     return await crud.save_simulation(db, payload)
+
+
+@app.get("/api/v1/simulations", response_model=list[SimulationOut])
+async def list_simulations(project_id: str, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    result = await db.execute(
+        select(Simulation)
+        .where(Simulation.project_id == project_id)
+        .order_by(Simulation.created_at.desc())
+        .limit(50)
+    )
+    return result.scalars().all()
 
 
 @app.get("/api/v1/simulations/{sim_id}", response_model=SimulationOut)

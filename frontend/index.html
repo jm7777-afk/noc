@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#07111f" />
   <title>NOC FTTH | Consola de operaciones</title>
-  <link rel="stylesheet" href="css/app.css?v=20261213" />
+  <link rel="stylesheet" href="css/app.css?v=20261215" />
 </head>
 <body>
   <header class="topbar">
@@ -17,9 +17,32 @@
       </span>
     </a>
     <nav class="primary-nav" aria-label="Navegación principal">
-      <button class="nav-item active" data-view="topology">Topología</button>
-      <button class="nav-item" id="nav-inventory">Inventario</button>
-      <button class="nav-item" id="nav-alerts">Anomalías <span id="nav-alert-count" class="nav-count">0</span></button>
+      <button class="nav-item active" id="nav-topology" data-view="topology">Topología</button>
+      <button class="nav-item" id="nav-inventory" data-view="inventory">Inventario</button>
+      <button class="nav-item" id="nav-alerts" data-view="alerts">Anomalías <span id="nav-alert-count" class="nav-count">0</span></button>
+      <details id="function-menu" class="function-menu">
+        <summary class="function-menu-trigger">Funciones <span aria-hidden="true">⌄</span></summary>
+        <div class="function-menu-panel" aria-label="Funciones del NOC">
+          <section class="function-menu-group">
+            <span>EXPLORACIÓN</span>
+            <button type="button" data-menu-target="nav-topology">Topología</button>
+            <button type="button" data-menu-target="nav-inventory">Inventario técnico</button>
+            <button type="button" data-menu-target="nav-alerts">Anomalías</button>
+            <button type="button" data-menu-target="btn-open-rack">Vista de racks</button>
+          </section>
+          <section class="function-menu-group">
+            <span>DATOS Y AUDITORÍA</span>
+            <button type="button" data-menu-target="btn-open-excel-import">Importar Excel</button>
+            <button type="button" data-menu-target="btn-export-csv">Exportar CSV</button>
+            <button type="button" data-menu-target="btn-import-history">Historial de importaciones</button>
+          </section>
+          <section class="function-menu-group">
+            <span>ADMINISTRACIÓN</span>
+            <button type="button" data-menu-target="btn-reload">Sincronizar inventario</button>
+            <button type="button" data-menu-target="btn-noc-settings">Configurar NOC</button>
+          </section>
+        </div>
+      </details>
     </nav>
     <div class="noc-controls">
       <label class="sr-only" for="noc-selector">NOC activo</label>
@@ -101,6 +124,29 @@
           <option value="">Todos los feeders</option>
         </select>
 
+        <details class="route-filter-panel">
+          <summary>
+            <span>Buscar ruta bidireccional</span>
+            <small>OLT ↔ ODF · filtros automáticos</small>
+          </summary>
+          <p>Completa uno o varios datos; se resaltan los tramos conectados aguas arriba y abajo.</p>
+          <div class="route-filter-grid">
+            <label>OLT<input id="route-olt" type="search" placeholder="N.º OLT"></label>
+            <label>Slot<input id="route-slot" type="search" placeholder="N.º slot"></label>
+            <label>PON<input id="route-pon" type="search" placeholder="N.º PON"></label>
+            <label>EDFA<input id="route-edfa" type="search" placeholder="N.º EDFA"></label>
+            <label>COM<input id="route-com" type="search" placeholder="N.º COM"></label>
+            <label>Chasis<input id="route-chasis" type="search" placeholder="N.º chasis"></label>
+            <label>Slot / salida<input id="route-chasis-slot" type="search" placeholder="Ej. S1:4"></label>
+            <label>Splitter<input id="route-splitter" type="search" placeholder="1:2, 1:4..."></label>
+            <label>ODF<input id="route-odf" type="search" placeholder="N.º / nombre"></label>
+            <label>Feeder<input id="route-odf-feeder" type="search" placeholder="Zona / feeder"></label>
+            <label>Buffer<input id="route-buffer" type="search" placeholder="Color / número"></label>
+            <label>Hilo<input id="route-hilo" type="search" placeholder="Color / hilo"></label>
+          </div>
+          <button id="btn-reset-route-filters" class="reset-button" type="button">Limpiar búsqueda de ruta <span>↺</span></button>
+        </details>
+
         <label class="field-label" for="anomaly-filter">Condición reportada en Excel</label>
         <select id="anomaly-filter" class="select-control">
           <option value="">Todas las condiciones</option>
@@ -160,7 +206,7 @@
           </div>
         </div>
         <div class="diagram-legend">
-          <span><i class="legend-line active-line"></i> Enlace seleccionado</span>
+          <span><i class="legend-line active-line"></i> Trazado resaltado / seleccionado</span>
           <span><i class="legend-line"></i> Relación inferida desde Excel</span>
           <span><i class="legend-line manual-line"></i> Enlace manual</span>
           <span><i class="legend-dot gray-dot"></i> Sin telemetría</span>
@@ -176,8 +222,22 @@
         </div>
         <div class="diagram-footer">
           <span id="result-count">Cargando inventario...</span>
-          <span>Selecciona un equipo para inspeccionar su ruta</span>
+          <span id="diagram-selection-hint">Selecciona un equipo para inspeccionar su ruta</span>
         </div>
+        <section id="route-review" class="route-review hidden" aria-label="Recorrido de la ruta filtrada">
+          <div class="route-review-header">
+            <div class="route-review-heading">
+              <span class="eyebrow">RECORRIDO DE RUTA</span>
+              <strong id="route-review-count">0 equipos · 0 enlaces</strong>
+            </div>
+            <div class="route-review-controls">
+              <span id="route-review-position" aria-live="polite">0 / 0</span>
+              <button id="btn-route-step-previous" class="icon-button" type="button" aria-label="Equipo anterior" title="Equipo anterior">‹</button>
+              <button id="btn-route-step-next" class="icon-button" type="button" aria-label="Siguiente equipo" title="Siguiente equipo">›</button>
+            </div>
+          </div>
+          <div id="route-review-steps" class="route-review-steps" aria-label="Equipos conectados en el trazado"></div>
+        </section>
       </section>
 
       <aside id="inspector" class="inspector-panel hidden" aria-live="polite">
@@ -251,6 +311,9 @@
       <div class="rack-notice">
         Representación frontal esquemática agrupada por capa. No muestra unidades RU, fabricante ni posición real: estos datos no están en el Excel.
       </div>
+      <label class="rack-search">Buscar equipo, rack, RU o feeder
+        <input id="rack-search-input" type="search" placeholder="Ej. OLT-2, SD01, rack..." autocomplete="off">
+      </label>
       <div id="rack-layout" class="rack-layout"></div>
       <footer class="inventory-footer">
         <span id="rack-selected-label">Selecciona un equipo para resaltar su panel.</span>
@@ -353,6 +416,30 @@
               <span id="device-port-count" class="schematic-badge">0</span>
             </div>
             <label class="port-search-label">Buscar puerto<input id="device-port-search" type="search" placeholder="Etiqueta, alias o estado"></label>
+            <form id="device-port-bulk-form" class="device-port-bulk-form">
+              <strong>Edición rápida de resultados</strong>
+              <div>
+                <select name="status" aria-label="Aplicar estado en lote">
+                  <option value="">Mantener estado</option>
+                  <option value="unknown">No verificado</option>
+                  <option value="in_service">En servicio</option>
+                  <option value="reserved">Reservado</option>
+                  <option value="out_of_service">Fuera de servicio</option>
+                </select>
+                <select id="device-port-bulk-buffer" name="buffer" aria-label="Aplicar color de buffer en lote">
+                  <option value="">Mantener buffer</option>
+                  <option value="AZUL">Azul</option><option value="NARANJA">Naranja</option>
+                  <option value="VERDE">Verde</option><option value="MARRON">Marrón</option>
+                  <option value="MORA">Mora</option><option value="GRIS">Gris</option>
+                  <option value="BLANCO">Blanco</option><option value="ROJO">Rojo</option>
+                  <option value="NEGRO">Negro</option><option value="AMARILLO">Amarillo</option>
+                  <option value="VIOLETA">Violeta</option><option value="ROSA">Rosa</option>
+                  <option value="AGUA">Agua</option>
+                </select>
+              </div>
+              <label>Prefijo para alias numerados<input name="alias_prefix" maxlength="80" placeholder="Ej. TRONCAL"></label>
+              <button class="button button-secondary" type="submit">Aplicar a puertos visibles</button>
+            </form>
             <form id="device-port-create-form" class="custom-port-form">
               <label>Agregar puerto manual<input name="label" required maxlength="120" placeholder="Ej. GE 0/0/1"></label>
               <button class="button button-secondary" type="submit">Agregar</button>
@@ -368,9 +455,28 @@
               <label>Equipo destino<select id="manual-link-target-node" name="to_node" required></select></label>
               <label>Puerto destino<select id="manual-link-target-port" name="to_port_key" required></select></label>
               <label>Descripción<input name="label" maxlength="200" placeholder="Tipo de fibra / nota"></label>
-              <button class="button button-primary" type="submit">Crear enlace manual</button>
+              <label>Conexión que se reemplaza
+                <select id="manual-link-replace-edge" name="replace_edge_id">
+                  <option value="">No reemplazar · agregar segmento</option>
+                </select>
+              </label>
+              <p class="device-detail-disclaimer">La conexión nueva se previsualiza antes de aplicarse. Al reemplazar un enlace importado, la importación original se conserva y el cambio manual tendrá prioridad.</p>
+              <button class="button button-primary" type="submit">Simular y revisar cambio</button>
             </form>
+            <div id="route-simulation-preview" class="route-simulation-preview hidden" aria-live="polite">
+              <strong>Revisión de ruta · antes / después</strong>
+              <div id="route-simulation-summary"></div>
+              <div>
+                <button id="btn-apply-route-simulation" class="button button-primary" type="button">Confirmar cambio</button>
+                <button id="btn-cancel-route-simulation" class="button button-secondary" type="button">Cancelar</button>
+              </div>
+            </div>
             <div id="manual-link-list" class="manual-link-list"></div>
+            <div class="route-history-heading">
+              <span class="route-caption">AUDITORÍA</span>
+              <strong>Últimos cambios de ruta</strong>
+            </div>
+            <div id="route-change-history" class="route-change-history"></div>
           </section>
         </aside>
       </div>
@@ -425,6 +531,6 @@
   </section>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261213"></script>
+  <script type="module" src="js/hub-ui.js?v=20261215"></script>
 </body>
 </html>

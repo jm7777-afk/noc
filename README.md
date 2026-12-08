@@ -7,17 +7,30 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 ## Funciones
 
 - Topología por capas con búsqueda, filtros, selección de equipos y zoom.
+- Menú de funciones agrupado para exploración, datos/auditoría y administración del NOC.
+- Los resultados de búsqueda resaltan equipos y enlaces del trazado completo; un recorrido numerado permite seleccionar cada equipo, avanzar o retroceder y revisar sus detalles.
 - Frontales SVG esquemáticos, con zoom independiente y desplazamiento para inspeccionar puertos.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
 - Varios NOC con inventario independiente.
 - Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
+- Búsqueda de rutas bidireccional por OLT/slot/PON, EDFA/COM, chasis/splitter, ODF, feeder, buffer e hilo.
+- Simulación de mudanzas punto a punto con vista antes/después, confirmación y auditoría; las rutas aprobadas sobreviven a la resincronización del Excel.
+- Edición en lote del estado, prefijo de alias y color de buffer de los puertos visibles.
+- Búsqueda de equipos y feeders en la vista de racks lógicos.
 - API FastAPI y almacenamiento PostgreSQL o SQLite.
 
 Los cambios de puertos y enlaces manuales sobreviven a la resincronización de la fuente. Las relaciones
 importadas se mantienen diferenciadas de las manuales. Las vistas físicas son esquemáticas y no aportan
 telemetría ni validan la instalación real.
+
+La búsqueda de ruta resuelve componentes conectados en ambos sentidos y resalta los equipos y enlaces
+visibles. El recorrido ordenado por capa permite seleccionar cada equipo y abrir su inspector. Los colores
+de buffer se buscan solo cuando están asignados explícitamente al puerto o aparecen
+en la tabla de feeders; no se infiere una correspondencia física desde filas ambiguas. Una mudanza
+reemplaza el enlace seleccionado solo después de confirmar el antes/después. Las posiciones de rack
+siguen siendo lógicas hasta que se registren rack y RU verificados.
 
 ## Ejecución local en Windows
 

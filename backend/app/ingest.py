@@ -13,6 +13,10 @@ EDFA_REF = re.compile(r"EDFA\s*(\d+)\s*COM\s*(\d+):(\d+)", re.IGNORECASE)
 CHASIS_REF = re.compile(r"CHASIS\s*(\d+)\s*S(\d+):(\d+)", re.IGNORECASE)
 
 
+def imported_edge_key(source_id, destination_id, label):
+    return "\x1f".join((source_id, destination_id, label or ""))
+
+
 def detect_anomalies(values, dark=0):
     joined = " ".join(str(value) for value in values).upper()
     return {
@@ -48,6 +52,7 @@ async def load_hub(
         port_state_by_id = {}
         manual_nodes = []
         manual_edges = []
+        suppressed_import_edges = set()
         project_query = select(Project)
         if project_id:
             project_query = project_query.where(Project.id == project_id)
@@ -71,6 +76,7 @@ async def load_hub(
             db.add(project)
             await db.flush()
         else:
+            suppressed_import_edges = set((project.config or {}).get("suppressed_import_edges", []))
             result = await db.execute(
                 select(Node).where(Node.project_id == project.id)
             )
@@ -249,6 +255,8 @@ async def load_hub(
                 and destination_id in node_map
                 and key not in edge_pairs
             ):
+                if imported_edge_key(source_id, destination_id, label) in suppressed_import_edges:
+                    return
                 edge_pairs.add(key)
                 db.add(Edge(
                     project_id=project.id,

@@ -1,5 +1,168 @@
 const LAYERS = ["OLT", "EDFA", "CHASIS", "ODF"];
 
+function normalizeSearch(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase();
+}
+
+function containsValue(source, query) {
+  return normalizeSearch(source).includes(normalizeSearch(query));
+}
+
+function routeFilterGroups(graph, route = {}) {
+  const groups = [];
+  const addGroup = (layer, fields, matcher) => {
+    const active = Object.values(fields).some(value => String(value ?? "").trim());
+    if (!active) return;
+    groups.push({
+      layer,
+      ids: new Set(
+        graph.nodes
+          .filter(node => node.layer === layer && matcher(node, fields))
+          .map(node => node.external_id),
+      ),
+    });
+  };
+
+  addGroup("OLT", {
+    olt: route.olt,
+    slot: route.slot,
+    pon: route.pon,
+  }, (node, fields) => {
+    const ports = node.meta?.ports || [];
+    return (!fields.olt || containsValue(node.external_id, fields.olt))
+      && ((!fields.slot && !fields.pon) || ports.some(port =>
+        (!fields.slot || containsValue(port.slot, fields.slot))
+        && (!fields.pon || containsValue(port.pon, fields.pon)),
+      ));
+  });
+
+  addGroup("EDFA", {
+    edfa: route.edfa,
+    com: route.com,
+  }, (node, fields) => {
+    const ports = node.meta?.coms || [];
+    return (!fields.edfa || containsValue(node.external_id, fields.edfa))
+      && (!fields.com || ports.some(port => containsValue(port, fields.com)));
+  });
+
+  addGroup("CHASIS", {
+    chasis: route.chasis,
+    splitter: route.splitter,
+    chasisSlot: route.chasisSlot,
+  }, (node, fields) => {
+    const endpoints = [...(node.meta?.inputs || []), ...(node.meta?.outputs || [])];
+    return (!fields.chasis || containsValue(node.external_id, fields.chasis))
+      && (!fields.splitter || containsValue(node.meta?.ratio, fields.splitter))
+      && (!fields.chasisSlot || endpoints.some(value => containsValue(value, fields.chasisSlot)));
+  });
+
+  addGroup("ODF", {
+    odf: route.odf,
+    odfFeeder: route.odfFeeder,
+    buffer: route.buffer,
+    hilo: route.hilo,
+  }, (node, fields) => {
+    const rows = (node.meta?.rows || []).flat();
+    const assignedBuffers = Object.values(node.meta?.port_overrides || {})
+      .map(value => value?.buffer)
+      .filter(Boolean);
+    const relatedFeeders = graph.feeders.filter(item =>
+      (node.feeders || []).some(feeder => containsValue(feeder, item.feeder)));
+    const feederValues = [
+      ...(node.feeders || []),
+      ...relatedFeeders.map(item => item.feeder),
+    ];
+    const bufferValues = [
+      ...assignedBuffers,
+      ...relatedFeeders.map(item => item.buffer),
+      ...rows,
+    ];
+    const threadValues = [
+      ...rows,
+      ...relatedFeeders.map(item => item.hilo),
+    ];
+    return (!fields.odf || containsValue(node.external_id, fields.odf))
+      && (!fields.odfFeeder || feederValues.some(value => containsValue(value, fields.odfFeeder)))
+      && (!fields.buffer || bufferValues.some(value => containsValue(value, fields.buffer)))
+      && (!fields.hilo || threadValues.some(value => containsValue(value, fields.hilo)));
+  });
+  return groups;
+}
+
+function connectedComponents(graph) {
+  const neighbors = new Map(graph.nodes.map(node => [node.external_id, new Set()]));
+  for (const edge of graph.edges) {
+    neighbors.get(edge.from)?.add(edge.to);
+    neighbors.get(edge.to)?.add(edge.from);
+  }
+  const components = [];
+  const visited = new Set();
+  for (const node of graph.nodes) {
+    if (visited.has(node.external_id)) continue;
+    const component = new Set([node.external_id]);
+    const queue = [node.external_id];
+    visited.add(node.external_id);
+    while (queue.length) {
+      const current = queue.shift();
+      for (const adjacent of neighbors.get(current) || []) {
+        if (visited.has(adjacent)) continue;
+        visited.add(adjacent);
+        component.add(adjacent);
+        queue.push(adjacent);
+      }
+    }
+    components.push(component);
+  }
+  return components;
+}
+
+function edgeMatchesRoute(edge, graph, route) {
+  const source = graph.byExternal.get(edge.from);
+  if (source?.layer === "OLT") {
+    if (route.slot && !containsValue(edge.label, `SLOT ${route.slot}`)) return false;
+    if (route.pon && !containsValue(edge.label, `PON ${route.pon}`)) return false;
+  }
+  if (source?.layer === "CHASIS" && route.chasisSlot
+    && !containsValue(edge.label, route.chasisSlot)) return false;
+  return true;
+}
+
+function routeNeighborhood(graph, seeds, route, layer) {
+  const inbound = new Map(graph.nodes.map(node => [node.external_id, []]));
+  const outbound = new Map(graph.nodes.map(node => [node.external_id, []]));
+  for (const edge of graph.edges) {
+    if (!edgeMatchesRoute(edge, graph, route || {})) continue;
+    outbound.get(edge.from)?.push(edge.to);
+    inbound.get(edge.to)?.push(edge.from);
+  }
+  const visible = new Set(seeds);
+  const upstreamSeeds = [];
+  const downstreamSeeds = [];
+  for (const id of seeds) {
+    const seedLayer = layer || graph.byExternal.get(id)?.layer;
+    if (seedLayer !== "OLT") upstreamSeeds.push(id);
+    if (seedLayer !== "ODF") downstreamSeeds.push(id);
+  }
+  const trace = (startIds, adjacency) => {
+    const visited = new Set(startIds);
+    const queue = [...startIds];
+    while (queue.length) {
+      for (const adjacent of adjacency.get(queue.shift()) || []) {
+        if (visited.has(adjacent)) continue;
+        visited.add(adjacent);
+        queue.push(adjacent);
+      }
+    }
+    return visited;
+  };
+  for (const id of trace(upstreamSeeds, inbound)) visible.add(id);
+  for (const id of trace(downstreamSeeds, outbound)) visible.add(id);
+  return visible;
+}
+
 export function buildGraph(nodes, edgesFromApi, feeders = []) {
   const byLayer = Object.fromEntries(LAYERS.map(layer => [layer, []]));
   const byExternal = new Map();
@@ -9,12 +172,26 @@ export function buildGraph(nodes, edgesFromApi, feeders = []) {
     byLayer[node.layer]?.push(node);
     byExternal.set(node.external_id, node);
     idToExternal.set(node.id, node.external_id);
+    const portText = [
+      ...(node.meta?.ports || []).map(port => [
+        port.slot, port.pon, port.port, ...(port.feeders || []), port.raw,
+      ].join(" ")),
+      ...(node.meta?.coms || []),
+      ...(node.meta?.inputs || []),
+      ...(node.meta?.outputs || []),
+      ...(node.meta?.rows || []).flat(),
+      ...Object.entries(node.meta?.port_overrides || {}).flatMap(([key, value]) => [
+        key, value.alias, value.notes, value.buffer,
+      ]),
+    ];
     node.searchBlob = [
       node.external_id,
       node.label,
       ...(node.feeders || []),
+      ...portText,
       JSON.stringify(node.meta || {}),
-    ].join(" ").toLocaleLowerCase();
+      JSON.stringify(node.meta?.technical || {}),
+    ].join(" ");
   }
 
   const edges = [];
@@ -43,27 +220,64 @@ export function buildGraph(nodes, edgesFromApi, feeders = []) {
 }
 
 export function filterGraph(graph, filters) {
-  const query = filters.query?.toLocaleLowerCase() || "";
+  const query = normalizeSearch(filters.query);
   const feederMatches = new Set(
     graph.feeders
-      .filter(feeder => JSON.stringify(feeder).toLocaleLowerCase().includes(query))
+      .filter(feeder => containsValue(JSON.stringify(feeder), query))
       .map(feeder => feeder.feeder),
   );
-  const nodes = graph.nodes.filter(node => {
-    if (filters.layer && node.layer !== filters.layer) return false;
-    if (filters.feeder && !(node.feeders || []).includes(filters.feeder)) return false;
-    if (query && !node.searchBlob.includes(query) && !(node.feeders || []).some(feeder => feederMatches.has(feeder))) return false;
+  const criteria = routeFilterGroups(graph, filters.route);
+  if (query) {
+    criteria.push({
+      layer: null,
+      ids: new Set(graph.nodes
+        .filter(node => containsValue(node.searchBlob, query)
+          || (node.feeders || []).some(feeder => feederMatches.has(feeder)))
+        .map(node => node.external_id)),
+    });
+  }
+  if (filters.feeder) {
+    criteria.push({
+      layer: null,
+      ids: new Set(graph.nodes
+        .filter(node => (node.feeders || []).includes(filters.feeder))
+        .map(node => node.external_id)),
+    });
+  }
+  if (filters.anomaly) {
+    criteria.push({
+      layer: null,
+      ids: new Set(graph.nodes
+        .filter(node => {
+          const anomaly = node.anomalies || {};
+          if (filters.anomaly === "alerts") {
+            return anomaly.hasDamaged || anomaly.hasVacant || anomaly.hasSegmented || anomaly.darkCount > 0;
+          }
+          if (filters.anomaly === "damaged") return anomaly.hasDamaged;
+          if (filters.anomaly === "vacant") return anomaly.hasVacant;
+          if (filters.anomaly === "segmented") return anomaly.hasSegmented;
+          if (filters.anomaly === "dark") return anomaly.darkCount > 0;
+          return true;
+        })
+        .map(node => node.external_id)),
+    });
+  }
 
-    const anomaly = node.anomalies || {};
-    if (filters.anomaly === "alerts" && !(
-      anomaly.hasDamaged || anomaly.hasVacant || anomaly.hasSegmented || anomaly.darkCount > 0
-    )) return false;
-    if (filters.anomaly === "damaged" && !anomaly.hasDamaged) return false;
-    if (filters.anomaly === "vacant" && !anomaly.hasVacant) return false;
-    if (filters.anomaly === "segmented" && !anomaly.hasSegmented) return false;
-    if (filters.anomaly === "dark" && !(anomaly.darkCount > 0)) return false;
-    return true;
-  });
+  const components = connectedComponents(graph);
+  const matchedIds = new Set();
+  for (const component of components) {
+    if (criteria.some(group => ![...group.ids].some(id => component.has(id)))) continue;
+    let routeScope = component;
+    for (const group of criteria) {
+      const anchors = [...group.ids].filter(id => component.has(id));
+      const neighborhood = routeNeighborhood(graph, anchors, filters.route || {}, group.layer);
+      routeScope = new Set([...routeScope].filter(id => neighborhood.has(id)));
+    }
+    for (const id of routeScope) matchedIds.add(id);
+  }
+  const nodes = graph.nodes.filter(node =>
+    matchedIds.has(node.external_id) && (!filters.layer || node.layer === filters.layer),
+  );
 
   const visible = new Set(nodes.map(node => node.external_id));
   const byLayer = Object.fromEntries(LAYERS.map(layer => [layer, []]));

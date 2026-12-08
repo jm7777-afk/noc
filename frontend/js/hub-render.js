@@ -61,7 +61,7 @@ function addPhysicalPorts(group, node, x, y) {
     ?.setAttribute("text-anchor", "end");
 }
 
-function addEquipmentCard(parent, node, position, selected, highlighted, onSelect) {
+function addEquipmentCard(parent, node, position, selected, highlighted, routeActive, onSelect) {
   const style = LAYERS[node.layer];
   if (!style) return;
   const { x, y } = position;
@@ -73,6 +73,7 @@ function addEquipmentCard(parent, node, position, selected, highlighted, onSelec
       "equipment-node",
       isSelected ? "selected" : "",
       hasAlert || anomaly.hasDark ? "has-alert" : "",
+      routeActive ? "route-match" : "",
       highlighted && !highlighted.has(node.external_id) ? "route-muted" : "",
     ].filter(Boolean).join(" "),
     "data-node-id": node.external_id,
@@ -120,7 +121,13 @@ function addEquipmentCard(parent, node, position, selected, highlighted, onSelec
 
 export function renderGraph(container, graph, options = {}) {
   const svg = document.getElementById("topology-svg");
-  const { onSelect = () => {}, selected = null, mode = "physical", onZoomChange = () => {} } = options;
+  const {
+    onSelect = () => {},
+    selected = null,
+    mode = "physical",
+    routeActive = false,
+    onZoomChange = () => {},
+  } = options;
   const orderedLayers = ["OLT", "EDFA", "CHASIS", "ODF"];
   const positions = new Map();
   const zoneStarts = new Map();
@@ -177,10 +184,17 @@ export function renderGraph(container, graph, options = {}) {
   });
   svg.appendChild(backgrounds);
 
-  const upstreamPath = selected ? traceUpstream(selected, graph) : [];
-  const highlighted = selected ? traceDownstream(selected, graph) : null;
+  const upstreamPath = selected && !routeActive ? traceUpstream(selected, graph) : [];
+  const highlighted = routeActive
+    ? new Set(graph.nodes.map(node => node.external_id))
+    : selected
+      ? traceDownstream(selected, graph)
+      : null;
   for (const id of upstreamPath) highlighted?.add(id);
   const activeEdges = new Set();
+  if (routeActive) {
+    for (const edge of graph.edges) activeEdges.add(`${edge.from}>${edge.to}`);
+  }
   for (let index = 1; index < upstreamPath.length; index += 1) {
     activeEdges.add(`${upstreamPath[index - 1]}>${upstreamPath[index]}`);
   }
@@ -196,10 +210,10 @@ export function renderGraph(container, graph, options = {}) {
     const y2 = to.y;
     const middle = y1 + Math.max(12, (y2 - y1) / 2);
     const key = `${edge.from}>${edge.to}`;
-    const isRoute = activeEdges.has(key) || (selected && (edge.from === selected || edge.to === selected));
+    const isRoute = routeActive || activeEdges.has(key) || (selected && (edge.from === selected || edge.to === selected));
     const path = svgNode("path", {
       d: `M ${x1} ${y1} C ${x1} ${middle}, ${x2} ${middle}, ${x2} ${y2}`,
-      class: `edge-path${edge.is_manual ? " manual-edge" : ""}${isRoute ? " route-edge" : ""}${highlighted && !isRoute ? " edge-muted" : ""}`,
+      class: `edge-path${edge.is_manual ? " manual-edge" : ""}${isRoute ? ` route-edge${routeActive ? " search-route" : ""}` : ""}${highlighted && !isRoute ? " edge-muted" : ""}`,
       "marker-end": mode === "logical" ? "url(#route-arrow)" : "",
     });
     const portRoute = edge.is_manual
@@ -213,7 +227,7 @@ export function renderGraph(container, graph, options = {}) {
   const equipmentGroup = svgNode("g");
   for (const node of graph.nodes) {
     const position = positions.get(node.external_id);
-    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, onSelect);
+    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, routeActive, onSelect);
   }
   svg.appendChild(equipmentGroup);
 

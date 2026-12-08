@@ -80,6 +80,17 @@ export function updatePort(projectId, nodeId, portKey, values) {
   );
 }
 
+export function updatePortsBulk(projectId, nodeId, values) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/ports/bulk?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    },
+  );
+}
+
 export function deletePort(projectId, nodeId, portKey) {
   return request(
     `/nodes/${encodeURIComponent(nodeId)}/ports/${encodeURIComponent(portKey)}?project_id=${encodeURIComponent(projectId)}`,
@@ -92,6 +103,14 @@ export function createManualEdge(edge) {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(edge),
+  });
+}
+
+export function applyRouteSimulation(change) {
+  return request("/route-simulations/apply", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(change),
   });
 }
 
@@ -116,6 +135,10 @@ export function fetchFeeders(projectId) {
 
 export function fetchImports(projectId) {
   return request(`/imports?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function fetchSimulations(projectId) {
+  return request(`/simulations?project_id=${encodeURIComponent(projectId)}`);
 }
 
 export function analyzeExcelImport(projectId, file) {
