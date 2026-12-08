@@ -100,7 +100,7 @@ function drawManualPortStrip(svg, node, x, y, limit, step = 28) {
   }
 }
 
-function drawOltFront(svg, node) {
+function drawOltFront(svg, node, focusedPorts = []) {
   appendText(svg, 40, 78, "CONTROL / ESTADO", "front-section-label");
   svg.appendChild(svgElement("rect", { x: 35, y: 88, width: 75, height: 228, rx: 5, class: "front-control-panel" }));
   for (const [index, label] of ["PWR", "RUN", "ALM"].entries()) {
@@ -131,10 +131,23 @@ function drawOltFront(svg, node) {
         const px = x + 8 + col * 15;
         const py = 119 + row * 20;
         const feeder = slotPorts[port].feeders?.join(", ") || "sin feeder";
+        const isFocused = focusedPorts.some(target => (
+          target.source_cell && target.source_cell === slotPorts[port].source_cell
+        ) || (
+          normalizeSlot(target.slot) === index
+          && String(target.pon) === String(slotPorts[port].pon)
+          && String(target.port) === String(slotPorts[port].port)
+        ));
+        if (isFocused) {
+          svg.appendChild(svgElement("circle", {
+            cx: px + 5, cy: py + 4, r: 8, class: "front-slot-port-halo",
+          }));
+        }
         const connector = svgElement("circle", {
-          cx: px + 5, cy: py + 4, r: 4, class: "front-slot-port",
+          cx: px + 5, cy: py + 4, r: isFocused ? 5 : 4,
+          class: `front-slot-port${isFocused ? " port-match" : ""}`,
         });
-        connector.appendChild(svgElement("title", {}, `Slot ${index}, PON ${slotPorts[port].pon}:${slotPorts[port].port} · ${feeder}`));
+        connector.appendChild(svgElement("title", {}, `Slot ${index}, PON ${slotPorts[port].pon}:${slotPorts[port].port}${isFocused ? " · Puerto buscado" : ""} · ${feeder}`));
         svg.appendChild(connector);
       }
       appendText(svg, x + 19, 301, `${slotPorts.length} PON`, "front-slot-count", { "text-anchor": "middle" });
@@ -305,7 +318,7 @@ export function renderDeviceFront(container, node, options = {}) {
     ODF: "panel de distribución · bandejas y mapa de fibras",
   };
   drawDeviceBase(svg, node, captions[node.layer] || "vista del equipo");
-  if (node.layer === "OLT") drawOltFront(svg, node);
+  if (node.layer === "OLT") drawOltFront(svg, node, options.focusedPorts || []);
   else if (node.layer === "EDFA") drawEdfaFront(svg, node);
   else if (node.layer === "CHASIS") drawChassisFront(svg, node);
   else drawOdfFront(svg, node, options.showBuffers);

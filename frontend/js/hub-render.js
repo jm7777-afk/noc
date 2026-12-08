@@ -61,25 +61,27 @@ function addPhysicalPorts(group, node, x, y) {
     ?.setAttribute("text-anchor", "end");
 }
 
-function addEquipmentCard(parent, node, position, selected, highlighted, routeActive, onSelect) {
+function addEquipmentCard(parent, node, position, selected, highlighted, routeActive, portFocus, onSelect) {
   const style = LAYERS[node.layer];
   if (!style) return;
   const { x, y } = position;
   const anomaly = node.anomalies || {};
   const hasAlert = anomaly.hasDamaged || anomaly.hasVacant || anomaly.hasSegmented;
   const isSelected = selected === node.external_id;
+  const isPortTarget = portFocus?.nodeId === node.external_id;
   const group = svgNode("g", {
     class: [
       "equipment-node",
       isSelected ? "selected" : "",
       hasAlert || anomaly.hasDark ? "has-alert" : "",
       routeActive ? "route-match" : "",
+      isPortTarget ? "port-target" : "",
       highlighted && !highlighted.has(node.external_id) ? "route-muted" : "",
     ].filter(Boolean).join(" "),
     "data-node-id": node.external_id,
     role: "button",
     tabindex: "0",
-    "aria-label": `${node.layer} ${node.external_id}, ${equipmentSummary(node)}`,
+    "aria-label": `${node.layer} ${node.external_id}, ${equipmentSummary(node)}${isPortTarget ? `, puerto buscado: slot ${portFocus.slot}, PON ${portFocus.pon}` : ""}`,
   });
   group.appendChild(svgNode("title", {}, `${node.external_id} · ${equipmentSummary(node)}`));
   group.appendChild(svgNode("rect", {
@@ -95,6 +97,16 @@ function addEquipmentCard(parent, node, position, selected, highlighted, routeAc
   addText(group, x + 15, y + 38, node.external_id, "device-name");
   addText(group, x + 15, y + 53, equipmentSummary(node), "device-meta");
   addPhysicalPorts(group, node, x, y);
+  if (isPortTarget) {
+    const badge = svgNode("g", { class: "port-target-badge" });
+    badge.appendChild(svgNode("title", {}, `Puerto buscado · Slot ${portFocus.slot} · PON ${portFocus.pon}`));
+    badge.appendChild(svgNode("rect", {
+      x: x + 108, y: y + 7, width: 106, height: 17, rx: 8, class: "port-target-pill",
+    }));
+    addText(badge, x + 161, y + 18.5, `S${portFocus.slot} · PON ${portFocus.pon}`, "port-target-label")
+      ?.setAttribute("text-anchor", "middle");
+    group.appendChild(badge);
+  }
 
   if (hasAlert || anomaly.darkCount) {
     const count = Number(Boolean(anomaly.hasDamaged))
@@ -126,6 +138,7 @@ export function renderGraph(container, graph, options = {}) {
     selected = null,
     mode = "physical",
     routeActive = false,
+    portFocus = null,
     onZoomChange = () => {},
   } = options;
   const orderedLayers = ["OLT", "EDFA", "CHASIS", "ODF"];
@@ -227,7 +240,7 @@ export function renderGraph(container, graph, options = {}) {
   const equipmentGroup = svgNode("g");
   for (const node of graph.nodes) {
     const position = positions.get(node.external_id);
-    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, routeActive, onSelect);
+    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, routeActive, portFocus, onSelect);
   }
   svg.appendChild(equipmentGroup);
 

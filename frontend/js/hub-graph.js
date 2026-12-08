@@ -11,6 +11,44 @@ function containsValue(source, query) {
   return normalizeSearch(source).includes(normalizeSearch(query));
 }
 
+function matchesSearch(source, query) {
+  const terms = normalizeSearch(query).match(/[a-z]+|[0-9]+/g) || [];
+  return terms.length
+    ? terms.every(term => containsValue(source, term))
+    : containsValue(source, query);
+}
+
+function matchesNumber(source, query) {
+  const sourceNumber = String(source ?? "").match(/[0-9]+/)?.[0];
+  const queryNumber = String(query ?? "").match(/[0-9]+/)?.[0];
+  return sourceNumber && queryNumber
+    ? sourceNumber === queryNumber
+    : containsValue(source, query);
+}
+
+function matchesOltId(source, query) {
+  const sourceNumber = String(source ?? "").match(/[0-9]+$/)?.[0];
+  const queryNumber = String(query ?? "").match(/[0-9]+/)?.[0];
+  return sourceNumber && queryNumber
+    ? sourceNumber === queryNumber
+    : containsValue(source, query);
+}
+
+export function parseRouteQuery(query) {
+  const text = normalizeSearch(query);
+  const route = {};
+  const expressions = [
+    ["olt", /\bolt\s*[-:#]?\s*([0-9]+)\b/],
+    ["slot", /\bslot\s*[-:#]?\s*([0-9]+)\b/],
+    ["pon", /\bpon\s*[-:#]?\s*([0-9]+)\b/],
+  ];
+  for (const [field, expression] of expressions) {
+    const match = text.match(expression);
+    if (match) route[field] = match[1];
+  }
+  return route;
+}
+
 function routeFilterGroups(graph, route = {}) {
   const groups = [];
   const addGroup = (layer, fields, matcher) => {
@@ -32,10 +70,10 @@ function routeFilterGroups(graph, route = {}) {
     pon: route.pon,
   }, (node, fields) => {
     const ports = node.meta?.ports || [];
-    return (!fields.olt || containsValue(node.external_id, fields.olt))
+    return (!fields.olt || matchesOltId(node.external_id, fields.olt))
       && ((!fields.slot && !fields.pon) || ports.some(port =>
-        (!fields.slot || containsValue(port.slot, fields.slot))
-        && (!fields.pon || containsValue(port.pon, fields.pon)),
+        (!fields.slot || matchesNumber(port.slot, fields.slot))
+        && (!fields.pon || matchesNumber(port.port ?? port.pon, fields.pon)),
       ));
   });
 
@@ -122,8 +160,10 @@ function connectedComponents(graph) {
 function edgeMatchesRoute(edge, graph, route) {
   const source = graph.byExternal.get(edge.from);
   if (source?.layer === "OLT") {
-    if (route.slot && !containsValue(edge.label, `SLOT ${route.slot}`)) return false;
-    if (route.pon && !containsValue(edge.label, `PON ${route.pon}`)) return false;
+    const slot = edge.label.match(/\bSLOT\s*([0-9]+)\b/i)?.[1];
+    const pon = edge.label.match(/\bPON\s*([0-9]+)\b/i)?.[1];
+    if (route.slot && !matchesNumber(slot, route.slot)) return false;
+    if (route.pon && !matchesNumber(pon, route.pon)) return false;
   }
   if (source?.layer === "CHASIS" && route.chasisSlot
     && !containsValue(edge.label, route.chasisSlot)) return false;
@@ -221,17 +261,21 @@ export function buildGraph(nodes, edgesFromApi, feeders = []) {
 
 export function filterGraph(graph, filters) {
   const query = normalizeSearch(filters.query);
+  const route = { ...parseRouteQuery(filters.query) };
+  for (const [field, value] of Object.entries(filters.route || {})) {
+    if (String(value ?? "").trim()) route[field] = value;
+  }
   const feederMatches = new Set(
     graph.feeders
-      .filter(feeder => containsValue(JSON.stringify(feeder), query))
+      .filter(feeder => matchesSearch(JSON.stringify(feeder), query))
       .map(feeder => feeder.feeder),
   );
-  const criteria = routeFilterGroups(graph, filters.route);
+  const criteria = routeFilterGroups(graph, route);
   if (query) {
     criteria.push({
       layer: null,
       ids: new Set(graph.nodes
-        .filter(node => containsValue(node.searchBlob, query)
+        .filter(node => matchesSearch(node.searchBlob, query)
           || (node.feeders || []).some(feeder => feederMatches.has(feeder)))
         .map(node => node.external_id)),
     });
@@ -270,7 +314,7 @@ export function filterGraph(graph, filters) {
     let routeScope = component;
     for (const group of criteria) {
       const anchors = [...group.ids].filter(id => component.has(id));
-      const neighborhood = routeNeighborhood(graph, anchors, filters.route || {}, group.layer);
+      const neighborhood = routeNeighborhood(graph, anchors, route, group.layer);
       routeScope = new Set([...routeScope].filter(id => neighborhood.has(id)));
     }
     for (const id of routeScope) matchedIds.add(id);

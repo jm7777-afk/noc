@@ -21,10 +21,10 @@ import {
   updateNodeTechnical,
   updateProject,
 } from "./hub-api.js?v=20261214";
-import { buildGraph, filterGraph, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261215";
-import { renderGraph } from "./hub-render.js?v=20261215";
+import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261216";
+import { renderGraph } from "./hub-render.js?v=20261216";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
-import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261214";
+import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261216";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -50,6 +50,8 @@ const els = {
   inspectorSub: byId("insp-sub"),
   inspectorBody: byId("insp-body"),
   rackPreview: byId("rack-preview"),
+  portSearchResult: byId("port-search-result"),
+  portSearchResultText: byId("port-search-result-text"),
   route: byId("route-chain"),
   routeReview: byId("route-review"),
   routeReviewCount: byId("route-review-count"),
@@ -125,6 +127,7 @@ let projects = [];
 let devicePorts = [];
 let deviceZoom = 1;
 let pendingRouteSimulation = null;
+let activePortSearchKey = null;
 
 function toast(message, duration = 3000) {
   els.toast.textContent = message;
@@ -159,6 +162,68 @@ function hasActiveFilters(activeFilters) {
     || activeFilters.anomaly
     || Object.values(activeFilters.route).some(Boolean),
   );
+}
+
+function getPortSearchFocus() {
+  if (!sourceGraph) return null;
+  const parsed = parseRouteQuery(els.search.value);
+  const route = filters().route;
+  const request = {
+    olt: route.olt || parsed.olt,
+    slot: route.slot || parsed.slot,
+    pon: route.pon || parsed.pon,
+  };
+  if (!request.olt || !request.slot || !request.pon) return null;
+
+  const key = `${request.olt}:${request.slot}:${request.pon}`;
+  const oltNumber = String(request.olt).match(/[0-9]+/)?.[0];
+  const slotNumber = String(request.slot).match(/[0-9]+/)?.[0];
+  const requestedPon = String(request.pon).match(/[0-9]+/)?.[0];
+  if (!oltNumber || !slotNumber || !requestedPon) return null;
+  const oltNodes = sourceGraph.nodes.filter(node => (
+    node.layer === "OLT"
+    && String(node.external_id).match(/[0-9]+$/)?.[0] === oltNumber
+  ));
+  if (oltNodes.length !== 1) return { key, request, node: null, port: null };
+
+  const node = oltNodes[0];
+  const slotPorts = (node.meta?.ports || []).filter(port => (
+    String(port.slot).match(/[0-9]+/)?.[0] === slotNumber
+  ));
+  const portNumberMatches = slotPorts.filter(port => (
+    String(port.port ?? "").match(/[0-9]+/)?.[0] === requestedPon
+  ));
+  const ponMatches = slotPorts.filter(port => (
+    String(port.pon ?? "").match(/[0-9]+/)?.[0] === requestedPon
+  ));
+  const matches = portNumberMatches.length ? portNumberMatches : ponMatches;
+  return {
+    key,
+    request,
+    node,
+    port: matches.length === 1 ? matches[0] : null,
+  };
+}
+
+function focusedPortForNode(node) {
+  const focus = getPortSearchFocus();
+  return focus?.node?.external_id === node.external_id ? focus.port : null;
+}
+
+function updatePortSearchResult(focus) {
+  const visible = Boolean(focus?.request && focus.node);
+  els.portSearchResult.classList.toggle("hidden", !visible);
+  if (!visible) return;
+  if (!focus.port) {
+    els.portSearchResultText.textContent =
+      `No se encontró un puerto único para OLT ${focus.request.olt} · slot ${focus.request.slot} · PON/puerto ${focus.request.pon}.`;
+    byId("btn-open-port-result").classList.add("hidden");
+    return;
+  }
+  const { slot, pon, port } = focus.port;
+  els.portSearchResultText.textContent =
+    `${focus.node.external_id} · slot ${slot} · PON ${pon}:${port} seleccionado`;
+  byId("btn-open-port-result").classList.remove("hidden");
 }
 
 function orderedRouteNodes(graph) {
@@ -297,7 +362,10 @@ function showInspector(node) {
   els.inspectorTitle.textContent = node.external_id;
   els.inspectorSub.textContent = node.label === node.external_id ? "Inventario del hub" : node.label;
   els.inspectorBody.replaceChildren();
-  renderDeviceFront(els.rackPreview, node);
+  const focusedPort = focusedPortForNode(node);
+  renderDeviceFront(els.rackPreview, node, {
+    focusedPorts: focusedPort ? [focusedPort] : [],
+  });
 
   const state = node.anomalies || {};
   const statuses = [];
@@ -430,6 +498,16 @@ function render() {
   const activeFilters = filters();
   const routeActive = hasActiveFilters(activeFilters);
   visibleGraph = filterGraph(sourceGraph, activeFilters);
+  const portFocus = getPortSearchFocus();
+  if (portFocus?.key !== activePortSearchKey) {
+    activePortSearchKey = portFocus?.key || null;
+    if (portFocus) {
+      selectedNodeId = portFocus.node && visibleGraph.byExternal.has(portFocus.node.external_id)
+        ? portFocus.node.external_id
+        : null;
+    }
+  }
+  updatePortSearchResult(portFocus);
   routeSteps = orderedRouteNodes(visibleGraph);
   if (selectedNodeId && !visibleGraph.byExternal.has(selectedNodeId)) {
     selectedNodeId = null;
@@ -451,6 +529,11 @@ function render() {
     selected: selectedNodeId,
     mode: viewMode,
     routeActive,
+    portFocus: portFocus?.port ? {
+      nodeId: portFocus.node.external_id,
+      slot: portFocus.port.slot,
+      pon: portFocus.port.port ?? portFocus.port.pon,
+    } : null,
     onSelect: selectNode,
     onZoomChange: zoom => { byId("btn-zoom-reset").textContent = `${Math.round(zoom * 100)}%`; },
   });
@@ -555,9 +638,11 @@ function setFrontZoom(value) {
   const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
   if (!node) return;
   byId("btn-device-zoom-reset").textContent = `${Math.round(deviceZoom * 100)}%`;
+  const focusedPort = focusedPortForNode(node);
   renderDeviceFront(els.deviceDetailRender, node, {
     zoom: deviceZoom,
     showBuffers: els.deviceBufferMode.value === "on",
+    focusedPorts: focusedPort ? [focusedPort] : [],
   });
 }
 
@@ -585,6 +670,7 @@ function filteredDevicePorts(ports) {
 
 function renderDevicePorts(ports, node) {
   const visible = filteredDevicePorts(ports);
+  const focusedPort = focusedPortForNode(node);
   els.devicePortCount.textContent = `${visible.length}/${ports.length} puertos`;
   els.devicePortBulkBuffer.classList.toggle("hidden", node.layer !== "ODF");
   els.devicePortBulkForm.querySelector('button[type="submit"]').textContent =
@@ -601,6 +687,11 @@ function renderDevicePorts(ports, node) {
     const form = document.createElement("form");
     form.className = "device-port-row";
     form.dataset.portKey = port.port_key;
+    const portIsFocused = Boolean(focusedPort && (
+      (focusedPort.source_cell && port.source === focusedPort.source_cell)
+      || port.label === `Slot ${focusedPort.slot} · PON ${focusedPort.pon}:${focusedPort.port}`
+    ));
+    if (portIsFocused) form.classList.add("port-search-match");
     const heading = document.createElement("div");
     heading.className = "device-port-row-heading";
     const name = document.createElement("strong");
@@ -608,6 +699,12 @@ function renderDevicePorts(ports, node) {
     const source = document.createElement("small");
     source.textContent = `${port.is_custom ? "Puerto manual" : "Origen: Excel"}${port.source ? ` · ${node.meta?.origin?.sheet || "hoja"}!${port.source}` : ""}`;
     heading.append(name, source);
+    if (portIsFocused) {
+      const badge = document.createElement("span");
+      badge.className = "device-port-search-badge";
+      badge.textContent = "PUERTO BUSCADO";
+      heading.appendChild(badge);
+    }
 
     const fields = document.createElement("div");
     fields.className = "device-port-fields";
@@ -813,9 +910,11 @@ async function openDeviceDetail() {
   deviceZoom = 1;
   byId("btn-device-zoom-reset").textContent = "100%";
   els.deviceBufferModeWrap.classList.toggle("hidden", node.layer !== "ODF");
+  const focusedPort = focusedPortForNode(node);
   renderDeviceFront(els.deviceDetailRender, node, {
     zoom: deviceZoom,
     showBuffers: els.deviceBufferMode.value === "on",
+    focusedPorts: focusedPort ? [focusedPort] : [],
   });
   const technical = node.meta?.technical || {};
   for (const field of els.deviceTechnicalForm.elements) {
@@ -824,6 +923,7 @@ async function openDeviceDetail() {
   try {
     devicePorts = await fetchPorts(currentProjectId, node.id);
     renderDevicePorts(devicePorts, node);
+    els.devicePortList.querySelector(".port-search-match")?.scrollIntoView({ block: "nearest" });
     populateManualLinkForm(node, devicePorts);
   } catch (error) {
     console.error(error);
@@ -1323,6 +1423,7 @@ async function loadData() {
     importHistory = imports;
     routeSimulations = simulations;
     sourceGraph = buildGraph(nodes, edges, feeders);
+    activePortSearchKey = null;
     fillFeederOptions(sourceGraph);
     updateSummary(sourceGraph);
     setApiStatus(true, "Inventario sincronizado · sin telemetría");
@@ -1508,6 +1609,13 @@ els.excelImportFile.addEventListener("change", () => {
 });
 els.excelImportApply.addEventListener("click", applySelectedExcel);
 byId("btn-open-device-detail").addEventListener("click", openDeviceDetail);
+byId("btn-open-port-result").addEventListener("click", () => {
+  const focus = getPortSearchFocus();
+  if (!focus?.node || !focus.port) return;
+  selectedNodeId = focus.node.external_id;
+  render();
+  openDeviceDetail();
+});
 els.rackPreview.addEventListener("click", openDeviceDetail);
 els.rackPreview.addEventListener("keydown", event => {
   if (event.key === "Enter" || event.key === " ") {

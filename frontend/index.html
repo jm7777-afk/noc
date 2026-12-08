@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#07111f" />
   <title>NOC FTTH | Consola de operaciones</title>
-  <link rel="stylesheet" href="css/app.css?v=20261215" />
+  <link rel="stylesheet" href="css/app.css?v=20261216" />
 </head>
 <body>
   <header class="topbar">
@@ -259,6 +259,10 @@
             <span class="schematic-badge">ESQUEMA</span>
           </div>
           <div id="rack-preview" class="rack-preview" role="button" tabindex="0" aria-label="Ampliar vista frontal del equipo"></div>
+          <div id="port-search-result" class="port-search-result hidden" role="status">
+            <span id="port-search-result-text"></span>
+            <button id="btn-open-port-result" type="button">Ver puerto en detalle ↗</button>
+          </div>
           <p class="rack-disclaimer">Haz clic en el panel para ampliarlo. La vista es esquemática; no representa mediciones físicas.</p>
           <button id="btn-open-device-detail" class="rack-open-button">Ampliar panel frontal <span>↗</span></button>
           <button id="btn-open-rack" class="rack-open-button">Ver todos los equipos en racks <span>↗</span></button>
@@ -531,6 +535,6 @@
   </section>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261215"></script>
+  <script type="module" src="js/hub-ui.js?v=20261216"></script>
 </body>
 </html>

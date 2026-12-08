@@ -373,6 +373,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .equipment-node.selected .device-body { fill: #17364b; stroke: #56cee9; stroke-width: 2; filter: drop-shadow(0 0 7px rgba(69,199,232,.23)); }
 .equipment-node.route-match .device-body { stroke: #4aaac2; stroke-width: 1.4; filter: drop-shadow(0 0 4px rgba(69,199,232,.17)); }
 .equipment-node.route-match.selected .device-body { stroke: #8de7f7; stroke-width: 2.4; filter: drop-shadow(0 0 9px rgba(69,199,232,.42)); }
+.port-target-pill { fill: rgba(57,199,161,.16); stroke: #4ac8a7; stroke-width: .8; }
+.port-target-label { fill: #a4f0db; font: 700 7px ui-monospace, Consolas, monospace; }
 .equipment-node.route-muted { opacity: .31; }
 .equipment-node .device-name { fill: #e5eef5; font: 650 12px Inter, "Segoe UI", sans-serif; }
 .equipment-node .device-meta { fill: #90a5b8; font: 9px Inter, "Segoe UI", sans-serif; }
@@ -424,6 +426,10 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .rack-preview { margin-top: 8px; overflow: hidden; border: 1px solid #263d52; border-radius: 6px; background: #081522; cursor: zoom-in; }
 .rack-preview:hover { border-color: #56cee9; }
 .rack-front-svg { display: block; width: 100%; height: auto; }
+.port-search-result { display: flex; align-items: center; justify-content: space-between; gap: 7px; margin-top: 7px; padding: 7px; border: 1px solid rgba(57,199,161,.45); border-radius: 5px; background: rgba(31,108,87,.17); }
+.port-search-result > span { color: #b7ead9; font-size: 8px; font-weight: 650; line-height: 1.45; }
+.port-search-result button { flex: 0 0 auto; padding: 5px 7px; border: 1px solid #3c876f; border-radius: 4px; background: #12392f; color: #a8ead7; cursor: pointer; font-size: 8px; }
+.port-search-result button:hover { border-color: #5ccca5; background: #18503f; }
 .rack-disclaimer { margin: 6px 0 8px; color: #71869a; font-size: 8px; line-height: 1.45; }
 .rack-open-button { display: flex; width: 100%; justify-content: space-between; margin-top: 5px; padding: 7px 8px; border: 1px solid #2e4d63; border-radius: 4px; background: #10253a; color: #91dcec; cursor: pointer; font-size: 9px; }
 .rack-open-button:hover { border-color: #4a8298; background: #153047; }
@@ -448,6 +454,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-slot-index { fill: #8297aa; font: 700 7px ui-monospace, Consolas, monospace; }
 .front-slot.configured .front-slot-index { fill: #b7dbe6; }
 .front-slot-port { fill: #4fc4df; stroke: #a4edf7; stroke-width: .7; }
+.front-slot-port.port-match { fill: #effff9; stroke: #39c7a1; stroke-width: 2; filter: drop-shadow(0 0 4px rgba(57,199,161,.9)); }
+.front-slot-port-halo { fill: none; stroke: #39c7a1; stroke-width: 1.2; filter: drop-shadow(0 0 4px rgba(57,199,161,.8)); }
 .front-slot-count { fill: #8fb9c8; font: 6px ui-monospace, Consolas, monospace; }
 .front-empty-label { fill: #697e91; font: 6px Inter, "Segoe UI", sans-serif; }
 .front-connector-body { fill: #142a3b; stroke: #4d7186; stroke-width: .8; }
@@ -509,6 +517,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .custom-port-form .button { min-height: 30px; padding: 0 9px; font-size: 9px; }
 .device-port-list { display: grid; max-height: 42vh; gap: 6px; overflow: auto; padding: 3px 2px 3px 0; }
 .device-port-row { display: grid; gap: 6px; padding: 8px; border: 1px solid #263d52; border-radius: 5px; background: #0c1b29; }
+.device-port-row.port-search-match { border-color: #39c7a1; background: rgba(31,108,87,.2); box-shadow: inset 3px 0 #39c7a1, 0 0 12px rgba(57,199,161,.12); }
+.device-port-search-badge { width: fit-content; padding: 3px 5px; border-radius: 3px; background: rgba(57,199,161,.14); color: #9de8d1; font-size: 7px; font-weight: 750; letter-spacing: .08em; }
 .device-port-row-heading { display: grid; gap: 3px; }
 .device-port-row-heading strong { color: #c9d8e3; font-size: 9px; overflow-wrap: anywhere; }
 .device-port-row-heading small { color: #73889b; font-size: 8px; }

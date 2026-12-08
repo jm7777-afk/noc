@@ -16,6 +16,7 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Varios NOC con inventario independiente.
 - Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
 - Búsqueda de rutas bidireccional por OLT/slot/PON, EDFA/COM, chasis/splitter, ODF, feeder, buffer e hilo.
+- Una búsqueda como `OLT 3 slot 15 pon 13` selecciona el OLT y resalta el puerto coincidente en el diagrama, el frontal SVG y su fila editable.
 - Simulación de mudanzas punto a punto con vista antes/después, confirmación y auditoría; las rutas aprobadas sobreviven a la resincronización del Excel.
 - Edición en lote del estado, prefijo de alias y color de buffer de los puertos visibles.
 - Búsqueda de equipos y feeders en la vista de racks lógicos.
