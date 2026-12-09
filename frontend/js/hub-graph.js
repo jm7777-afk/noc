@@ -1,4 +1,8 @@
 const LAYERS = ["OLT", "EDFA", "CHASIS", "ODF"];
+const BUFFER_COLOR_NAMES = [
+  "AZUL", "NARANJA", "VERDE", "MARRON", "GRIS", "BLANCO",
+  "ROJO", "NEGRO", "AMARILLO", "MORA", "ROSA", "AGUA",
+];
 
 function normalizeSearch(value) {
   return String(value ?? "")
@@ -42,15 +46,64 @@ export function parseRouteQuery(query) {
   const text = normalizeSearch(query);
   const route = {};
   const expressions = [
-    ["olt", /\bolt\s*[-:#]?\s*([0-9]+)\b/],
-    ["slot", /\bslot\s*[-:#]?\s*([0-9]+)\b/],
-    ["pon", /\bpon\s*[-:#]?\s*([0-9]+)\b/],
+    ["olt", /\b(?:numero\s+de\s+)?olt\s*(?:numero\s*)?[-:#]?\s*([0-9]+)\b/],
+    ["slot", /\b(?:numero\s+de\s+)?slot\s*(?:numero\s*)?[-:#]?\s*([0-9]+)\b/],
+    ["pon", /\b(?:numero\s+de\s+)?pon\s*(?:numero\s*)?[-:#]?\s*([0-9]+)\b/],
+    ["edfa", /\b(?:numero\s+de\s+)?edfa\s*(?:numero\s*)?[-:#]?\s*([0-9]+)\b/],
+    ["com", /\b(?:numero\s+de\s+)?com\s*(?:numero\s*)?[-:#]?\s*([0-9]+(?:\s*:\s*[0-9]+)?)\b/],
+    ["chasis", /\b(?:numero\s+de\s+)?(?:chasis|chassis)\s*(?:numero\s*)?[-:#]?\s*([0-9]+)\b/],
+    ["chasisSlot", /\b(?:chasis|chassis)(?:\s+[0-9]+)?\s+slot\s*(?:numero\s*)?[-:#]?\s*([a-z]?[0-9]+(?:\s*:\s*[0-9]+)?)\b|\b(s[0-9]+\s*:\s*[0-9]+)\b/],
+    ["splitter", /\bsplitter\s*[-:#]?\s*(1\s*(?:a|:|x)\s*[24])\b|\b(1\s*a\s*[24])\b/],
+    ["odfFeeder", /\b(?:odf\s+)?feeder\s*[-:#]?\s*([a-z0-9-]+)\b/],
+    ["buffer", /\bbuffer\b(?:\s+(?:por|color|numero|num|n\.?))*\s+(azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+)(?:\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+))?\b/],
+    ["hilo", /\bhilo\b(?:\s+(?:por|color|numero|num|n\.?))*\s+(azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+)(?:\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+))?\b/],
+    ["odf", /\b(?:numero\s+de\s+)?odf\s+(?!feeder\b)([a-z0-9-]+)\b/],
   ];
   for (const [field, expression] of expressions) {
     const match = text.match(expression);
-    if (match) route[field] = match[1];
+    if (match) route[field] = (match[1] || match[2]).replace(/\s+/g, "");
   }
+  if (route.splitter) route.splitter = route.splitter.replace(/\s*(?:a|x)\s*/g, ":");
+  if (route.buffer === "morado") route.buffer = "mora";
+  if (route.hilo === "morado") route.hilo = "mora";
+  if (route.chasisSlot && /\b(?:chasis|chassis)\s+[0-9]+\s+slot\b/.test(text)
+    && !/\bolt\b.*?\bslot\b/.test(text)) delete route.slot;
   return route;
+}
+
+function stripStructuredRouteTerms(query) {
+  const patterns = [
+    /\b(?:numero\s+de\s+)?olt\s*(?:numero\s*)?[-:#]?\s*[0-9]+\b/g,
+    /\b(?:numero\s+de\s+)?slot\s*(?:numero\s*)?[-:#]?\s*(?:s[0-9]+\s*:\s*[0-9]+|[0-9]+)\b/g,
+    /\b(?:numero\s+de\s+)?pon\s*(?:numero\s*)?[-:#]?\s*[0-9]+\b/g,
+    /\b(?:numero\s+de\s+)?edfa\s*(?:numero\s*)?[-:#]?\s*[0-9]+\b/g,
+    /\b(?:numero\s+de\s+)?com\s*(?:numero\s*)?[-:#]?\s*[0-9]+(?:\s*:\s*[0-9]+)?\b/g,
+    /\b(?:numero\s+de\s+)?(?:chasis|chassis)\s*(?:numero\s*)?[-:#]?\s*[0-9]+\b/g,
+    /\b(?:chasis|chassis)(?:\s+[0-9]+)?\s+slot\s*(?:numero\s*)?[-:#]?\s*[a-z]?[0-9]+(?:\s*:\s*[0-9]+)?\b/g,
+    /\bs[0-9]+\s*:\s*[0-9]+\b/g,
+    /\bsplitter\s*[-:#]?\s*1\s*(?:a|:|x)\s*[24]\b/g,
+    /\b1\s*a\s*[24]\b/g,
+    /\b(?:odf\s+)?feeder\s*[-:#]?\s*[a-z0-9-]+\b/g,
+    /\bbuffer\b(?:\s+(?:por|color|numero|num|n\.?))*\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+)(?:\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+))?\b/g,
+    /\bhilo\b(?:\s+(?:por|color|numero|num|n\.?))*\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+)(?:\s+(?:azul|naranja|verde|marron|gris|blanco|rojo|negro|amarillo|mora|morado|rosa|agua|[0-9]+))?\b/g,
+    /\b(?:numero\s+de\s+)?odf\s+(?!feeder\b)[a-z0-9-]+\b/g,
+  ];
+  return patterns.reduce((text, pattern) => text.replace(pattern, " "), query)
+    .replace(/\s+/g, " ")
+    .trim();
+}
+
+function matchesFiberColor(source, query) {
+  const rawQuery = normalizeSearch(query).trim();
+  const normalizedQuery = rawQuery === "morado" ? "mora" : rawQuery === "aqua" ? "agua" : rawQuery;
+  const numericColor = Number(normalizedQuery);
+  if (Number.isInteger(numericColor) && numericColor >= 1 && numericColor <= BUFFER_COLOR_NAMES.length) {
+    return String(source ?? "").trim() === normalizedQuery
+      || containsValue(source, BUFFER_COLOR_NAMES[numericColor - 1]);
+  }
+  const colorIndex = BUFFER_COLOR_NAMES.indexOf(normalizedQuery.toUpperCase());
+  return containsValue(source, query)
+    || (colorIndex >= 0 && String(source ?? "").trim() === String(colorIndex + 1));
 }
 
 function routeFilterGroups(graph, route = {}) {
@@ -107,7 +160,10 @@ function routeFilterGroups(graph, route = {}) {
     buffer: route.buffer,
     hilo: route.hilo,
   }, (node, fields) => {
-    const rows = (node.meta?.rows || []).flat();
+    const odfRows = (node.meta?.rows || []).filter(row => !(
+      row.length > 0 && row.every((value, index) => String(value).trim() === String(index + 1))
+    ));
+    const rows = odfRows.flat();
     const assignedBuffers = Object.values(node.meta?.port_overrides || {})
       .map(value => value?.buffer)
       .filter(Boolean);
@@ -124,12 +180,13 @@ function routeFilterGroups(graph, route = {}) {
     ];
     const threadValues = [
       ...rows,
+      ...odfRows.map((_, index) => String(index + 1)),
       ...relatedFeeders.map(item => item.hilo),
     ];
     return (!fields.odf || containsValue(node.external_id, fields.odf))
       && (!fields.odfFeeder || feederValues.some(value => containsValue(value, fields.odfFeeder)))
-      && (!fields.buffer || bufferValues.some(value => containsValue(value, fields.buffer)))
-      && (!fields.hilo || threadValues.some(value => containsValue(value, fields.hilo)));
+      && (!fields.buffer || bufferValues.some(value => matchesFiberColor(value, fields.buffer)))
+      && (!fields.hilo || threadValues.some(value => matchesFiberColor(value, fields.hilo)));
   });
   return groups;
 }
@@ -274,7 +331,7 @@ export function buildGraph(nodes, edgesFromApi, feeders = []) {
 }
 
 export function filterGraph(graph, filters) {
-  const query = normalizeSearch(filters.query);
+  const query = stripStructuredRouteTerms(normalizeSearch(filters.query));
   const route = { ...parseRouteQuery(filters.query) };
   for (const [field, value] of Object.entries(filters.route || {})) {
     if (String(value ?? "").trim()) route[field] = value;

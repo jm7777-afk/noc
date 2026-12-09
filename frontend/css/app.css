@@ -258,6 +258,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .search-wrap input { width: 100%; min-width: 0; border: 0; outline: 0; background: transparent; color: var(--text); font-size: 10px; }
 .search-wrap input::placeholder { color: #5e7387; }
 .search-wrap kbd { flex: 0 0 auto; padding: 2px 4px; border: 1px solid #293d51; border-radius: 3px; color: #657b90; font-size: 8px; }
+.search-guide { display: grid; gap: 5px; margin-top: 10px; padding: 9px; border: 1px solid #263d52; border-radius: 5px; background: rgba(8,21,34,.52); color: #91a6b8; font-size: 8px; line-height: 1.45; }
+.search-guide strong { color: #80cfe2; font-size: 7px; letter-spacing: .1em; }
+.search-guide b { color: #c4d6e2; }
 .select-control {
   width: 100%;
   height: 34px;
@@ -360,6 +363,16 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .route-step-chip[aria-current="step"] { border-color: #49c9e8; background: #123143; box-shadow: 0 0 0 1px rgba(69,199,232,.16); }
 .route-step-chip small { color: #7e9aae; font-size: 7px; font-weight: 700; letter-spacing: .1em; }
 .route-step-chip strong { overflow: hidden; color: #dce8f0; font-size: 9px; font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+.route-history-nav { display: flex; min-width: 0; align-items: center; gap: 5px; margin-top: 8px; padding: 5px 6px; border: 1px solid #263d52; border-radius: 5px; background: rgba(8,21,34,.72); }
+.route-history-arrow { display: grid; width: 25px; height: 24px; flex: 0 0 25px; place-items: center; border: 1px solid #344d63; border-radius: 4px; background: #102338; color: #9bdced; cursor: pointer; font-size: 15px; }
+.route-history-arrow:disabled { opacity: .35; cursor: default; }
+.route-breadcrumbs { display: flex; min-width: 0; align-items: center; gap: 4px; overflow-x: auto; scrollbar-width: thin; }
+.route-breadcrumb { display: grid; max-width: 105px; gap: 2px; padding: 4px 6px; overflow: hidden; border: 1px solid transparent; border-radius: 3px; background: transparent; color: #9db4c5; cursor: pointer; font-size: 8px; text-align: left; text-overflow: ellipsis; white-space: nowrap; }
+.route-breadcrumb small { color: #7593a7; font-size: 7px; }
+.route-breadcrumb[aria-current="location"] { border-color: #3c7888; background: #123143; color: #a9e5f1; }
+.route-breadcrumb:disabled { cursor: default; }
+.route-breadcrumb:not(:disabled):hover { border-color: #41637b; color: #e0edf5; }
+.route-breadcrumb-separator { color: #61798d; font-size: 11px; }
 
 .zone-band { fill: rgba(12, 27, 43, .43); stroke: rgba(53, 78, 100, .42); }
 .zone-band.alt { fill: rgba(16, 31, 48, .34); }
@@ -477,7 +490,16 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-port-interactive:focus-visible { outline: none; stroke: #f0c36b; stroke-width: 2; }
 .front-port-interactive.route-port .front-connector-adapter,
 .front-port-interactive.route-port .front-odf-adapter { stroke: #f0c36b; stroke-width: 2; }
+.front-pon-input { cursor: pointer; }
+.front-pon-input-body { fill: #102e4c; stroke: #3d82c1; stroke-width: .8; }
+.front-pon-input-led { fill: #3994e6; stroke: #b6ddff; stroke-width: .6; }
+.front-pon-input-label { fill: #c6e2f8; font: 6px ui-monospace, Consolas, monospace; }
+.front-pon-input.route-port .front-pon-input-body { stroke: #f0c36b; stroke-width: 2; }
+.front-pon-input-body--azul { fill: #0e3a6b; stroke: #2775d2; stroke-width: 0.8; }
 .front-slot-count { fill: #8fb9c8; font: 6px ui-monospace, Consolas, monospace; }
+.front-connector--verde .front-connector-body { fill: #0b3a2b; stroke: #2e8b57; stroke-width: 0.8; }
+.front-connector--verde .front-connector-adapter { fill: #1c6b56; stroke: #58b796; stroke-width: 0.8; }
+.front-connector--verde .front-connector-core { fill: #39c7a1; stroke: #b3f0d7; stroke-width: 0.6; }
 .front-empty-label { fill: #697e91; font: 6px Inter, "Segoe UI", sans-serif; }
 .front-connector-body { fill: #142a3b; stroke: #4d7186; stroke-width: .8; }
 .front-connector-adapter { fill: #1c6b56; stroke: #58b796; stroke-width: .8; }
@@ -504,6 +526,12 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-odf-cell.buffer-marked .front-odf-adapter { fill: var(--buffer-color); stroke: rgba(255,255,255,.82); stroke-width: 1.2; }
 .front-odf-cell.buffer-marked .front-odf-label { fill: #fff; font-weight: 700; }
 .front-odf-label { fill: #d0e0d5; font: 5px ui-monospace, Consolas, monospace; }
+.odf-fiber-guide { display: grid; gap: 6px; margin: 0 0 8px; padding: 8px; border: 1px solid #2b4257; border-radius: 5px; background: rgba(8,21,34,.75); }
+.odf-fiber-axes { margin: 0; color: #a9c1d0; font-size: 8px; font-weight: 650; }
+.odf-fiber-colors { display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 4px; }
+.odf-fiber-color { display: flex; min-width: 0; align-items: center; gap: 4px; color: #b8c8d4; font-size: 7px; }
+.odf-fiber-color i { width: 12px; height: 12px; flex: 0 0 12px; border: 1px solid rgba(255,255,255,.32); border-radius: 3px; }
+.odf-fiber-color span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .device-detail-modal { display: flex; width: min(1180px, 92vw); max-height: 88vh; flex-direction: column; border: 1px solid #2a4054; border-radius: 10px; background: #0b1827; box-shadow: 0 24px 80px rgba(0,0,0,.4); transition: width .16s ease, height .16s ease; }
 .device-detail-modal.expanded { width: calc(100vw - 16px); height: calc(100vh - 16px); max-height: none; border-radius: 5px; }
 .device-detail-actions { display: flex; align-items: center; gap: 8px; }
@@ -550,6 +578,8 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .device-port-row-actions button { min-height: 25px; padding: 0 8px; font-size: 8px; }
 .device-port-empty, .manual-link-empty { padding: 9px; color: #8297aa; font-size: 9px; }
 .manual-link-form { display: grid; gap: 2px; margin-top: 5px; }
+.manual-link-form .manual-link-filter { border-color: #274c63; background: #0b1c2b; color: #a8c0ce; }
+.manual-link-form select:focus, .manual-link-form input:focus { border-color: #4a9ab0; outline: 2px solid rgba(73,201,232,.12); }
 .manual-link-form .button { margin-top: 8px; }
 .route-simulation-preview { display: grid; gap: 9px; margin-top: 10px; padding: 10px; border: 1px solid #3b667b; border-radius: 5px; background: rgba(17,48,64,.55); }
 .route-simulation-preview > strong { color: #a7deeb; font-size: 9px; }
@@ -567,6 +597,26 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .manual-link-copy { display: grid; gap: 4px; color: #c4d2de; font-size: 8px; overflow-wrap: anywhere; }
 .manual-link-copy small { color: #7d93a7; }
 .manual-link-item button { min-height: 25px; padding: 0 7px; border: 1px solid #63454c; border-radius: 4px; background: #281c24; color: #e2a5a9; cursor: pointer; font-size: 8px; }
+.manual-link-option {
+  padding: 6px 8px;
+  font-size: 9px;
+  color: #c4d2de;
+  cursor: pointer;
+  border-bottom: 1px solid #142a3b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.manual-link-option:hover,
+.manual-link-option--active {
+  background: #12364a;
+  color: #a5e5f1;
+}
+.manual-link-option--empty {
+  color: #7d93a7;
+  font-style: italic;
+  opacity: 0.85;
+}
 .device-detail-disclaimer { color: #8499aa; font-size: 9px; line-height: 1.5; }
 .device-technical-panel { min-width: 0; padding: 12px; border: 1px solid #2b4257; border-radius: 6px; background: #091725; overflow: auto; }
 .device-technical-panel > .device-detail-disclaimer { margin: 7px 0 12px; }
@@ -578,6 +628,35 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .button-primary { border-color: #267c91; background: #12364a; color: #a5e5f1; }
 .button-primary:hover { border-color: #48bdd4; background: #17475d; }
 .device-technical-panel .device-summary-list { padding-top: 10px; border-top: 1px solid var(--border); }
+.slot-port-guide {
+  margin: 8px 0 0;
+  padding: 8px;
+  border: 1px solid #2b4257;
+  border-radius: 5px;
+  background: rgba(8, 21, 34, 0.75);
+  font-size: 8px;
+  color: #a9bac8;
+}
+.slot-port-guide.hidden { display: none; }
+.slot-port-guide-title {
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #8da1b5;
+  margin-bottom: 6px;
+  font-size: 9px;
+}
+.slot-port-guide-list { display: grid; gap: 4px; }
+.slot-port-guide-row {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 6px;
+  align-items: start;
+}
+.slot-port-guide-row dt {
+  color: #45c7e8;
+  font: 700 7px ui-monospace, Consolas, monospace;
+}
+.slot-port-guide-row dd { margin: 0; color: #c4d2de; }
 .noc-settings-content { min-height: 0; flex: 1; overflow: auto; padding: 16px; }
 .settings-section { margin-bottom: 14px; padding: 13px; border: 1px solid #2b4054; border-radius: 6px; background: rgba(15,30,46,.55); }
 .settings-section h3 { margin: 0; color: #d3e2ec; font-size: 12px; }
@@ -727,4 +806,6 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .device-detail-modal.expanded .device-detail-drawing .rack-front-svg { min-width: 0; }
   .form-grid { grid-template-columns: minmax(0, 1fr); }
   .form-span { grid-column: auto; }
+  .odf-fiber-colors { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .route-breadcrumb { max-width: 80px; }
 }

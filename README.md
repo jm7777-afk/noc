@@ -11,6 +11,8 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Los resultados de búsqueda resaltan equipos y enlaces del trazado completo; un recorrido numerado permite seleccionar cada equipo, avanzar o retroceder y revisar sus detalles.
 - Frontales SVG esquemáticos, con zoom independiente y desplazamiento para inspeccionar puertos.
 - Los conectores de los frontales son seleccionables en ambos sentidos: el sistema identifica entrada y salida por puerto en cada equipo, sigue únicamente enlaces registrados, resalta los tramos recorridos y solicita elegir cuando hay varias conexiones. Si la fuente no documenta el cruce interno entre interfaces de un equipo, se indica explícitamente; el ODF marca el límite si no hay circuitos de cliente.
+- La navegación de ruta incorpora migas de pan por equipo/puerto y controles atrás/adelante; un doble clic en un equipo de la topología abre su frontal ampliado.
+- Los selectores de enlaces manuales se pueden filtrar escribiendo y requieren elegir explícitamente ambos equipos y puertos antes de simular un cambio.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
@@ -18,6 +20,7 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
 - Búsqueda de rutas bidireccional por OLT/slot/PON, EDFA/COM, chasis/splitter, ODF, feeder, buffer e hilo.
 - Una búsqueda como `OLT 3 slot 15 pon 13` selecciona el OLT y resalta el puerto coincidente en el diagrama, el frontal SVG y su fila editable.
+- El buscador libre también interpreta EDFA/COM, chasis/slot/splitter, ODF/feeder, buffer e hilo. La guía ODF presenta buffers como columnas y hilos como filas, con el orden Azul, Naranja, Verde, Marrón, Gris, Blanco, Rojo, Negro, Amarillo, Mora, Rosa y Agua.
 - Simulación de mudanzas punto a punto con vista antes/después, confirmación y auditoría; las rutas aprobadas sobreviven a la resincronización del Excel.
 - Edición en lote del estado, prefijo de alias y color de buffer de los puertos visibles.
 - Búsqueda de equipos y feeders en la vista de racks lógicos.

@@ -1,4 +1,4 @@
-import { traceDownstream, traceUpstream } from "./hub-graph.js?v=20261217";
+import { traceDownstream, traceUpstream } from "./hub-graph.js?v=20261225";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SVG_WIDTH = 1420;
@@ -61,7 +61,7 @@ function addPhysicalPorts(group, node, x, y) {
     ?.setAttribute("text-anchor", "end");
 }
 
-function addEquipmentCard(parent, node, position, selected, highlighted, routeActive, portFocus, onSelect) {
+function addEquipmentCard(parent, node, position, selected, highlighted, routeActive, portFocus, onSelect, onExpand) {
   const style = LAYERS[node.layer];
   if (!style) return;
   const { x, y } = position;
@@ -103,8 +103,13 @@ function addEquipmentCard(parent, node, position, selected, highlighted, routeAc
     badge.appendChild(svgNode("rect", {
       x: x + 108, y: y + 7, width: 106, height: 17, rx: 8, class: "port-target-pill",
     }));
-    addText(badge, x + 161, y + 18.5, `S${portFocus.slot} · PON ${portFocus.pon}`, "port-target-label")
-      ?.setAttribute("text-anchor", "middle");
+    let badgeText = "";
+    if (portFocus.label) badgeText = `· ${portFocus.label}`;
+    else if (portFocus.slot) badgeText = `S${portFocus.slot}${portFocus.pon != null ? ` · PON ${portFocus.pon}` : ""}`;
+    if (badgeText) {
+      addText(badge, x + 161, y + 18.5, badgeText, "port-target-label")
+        ?.setAttribute("text-anchor", "middle");
+    }
     group.appendChild(badge);
   }
 
@@ -121,11 +126,27 @@ function addEquipmentCard(parent, node, position, selected, highlighted, routeAc
   }
 
   const select = () => onSelect(node);
-  group.addEventListener("click", select);
+  const expand = () => onExpand?.(node);
+  let selectTimer = null;
+  let justDblClicked = false;
+  group.addEventListener("click", () => {
+    selectTimer = setTimeout(() => {
+      if (!justDblClicked) select();
+      justDblClicked = false;
+    }, 220);
+  });
+  group.addEventListener("dblclick", event => {
+    event.stopPropagation();
+    clearTimeout(selectTimer);
+    selectTimer = null;
+    justDblClicked = true;
+    expand();
+  });
   group.addEventListener("keydown", event => {
     if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
-      select();
+      if (event.ctrlKey || event.metaKey) expand();
+      else select();
     }
   });
   parent.appendChild(group);
@@ -135,6 +156,7 @@ export function renderGraph(container, graph, options = {}) {
   const svg = document.getElementById("topology-svg");
   const {
     onSelect = () => {},
+    onExpand = () => {},
     selected = null,
     mode = "physical",
     routeActive = false,
@@ -242,7 +264,7 @@ export function renderGraph(container, graph, options = {}) {
   const equipmentGroup = svgNode("g");
   for (const node of graph.nodes) {
     const position = positions.get(node.external_id);
-    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, routeActive, portFocus, onSelect);
+    if (position) addEquipmentCard(equipmentGroup, node, position, selected, highlighted, routeActive, portFocus, onSelect, onExpand);
   }
   svg.appendChild(equipmentGroup);
 

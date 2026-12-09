@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#07111f" />
   <title>NOC FTTH | Consola de operaciones</title>
-  <link rel="stylesheet" href="css/app.css?v=20261220" />
+  <link rel="stylesheet" href="css/app.css?v=20261225" />
 </head>
 <body>
   <header class="topbar">
@@ -106,7 +106,7 @@
         <label class="field-label" for="search-input">Buscar equipo o puerto</label>
         <div class="search-wrap">
           <span aria-hidden="true">⌕</span>
-          <input id="search-input" type="search" placeholder="Ej. EDFA 3, SD02..." autocomplete="off" />
+          <input id="search-input" type="search" placeholder="Ej. OLT 3 slot 15 PON 13 · EDFA 2 COM 1:4 · ODF feeder azul" autocomplete="off" />
           <kbd>Ctrl K</kbd>
         </div>
 
@@ -146,6 +146,13 @@
           </div>
           <button id="btn-reset-route-filters" class="reset-button" type="button">Limpiar búsqueda de ruta <span>↺</span></button>
         </details>
+        <div class="search-guide">
+          <strong>GUÍA RÁPIDA DE FRONTAL</strong>
+          <span><b>OLT:</b> ranuras verticales = slot; conectores = PON del slot.</span>
+          <span><b>EDFA:</b> PON IN azul · COM OUT verde.</span>
+          <span><b>CHASIS:</b> revisa IN, relación 1:2 / 1:4 y OUT.</span>
+          <span><b>ODF:</b> buffer en columnas verticales · hilo en filas horizontales.</span>
+        </div>
 
         <label class="field-label" for="anomaly-filter">Condición reportada en Excel</label>
         <select id="anomaly-filter" class="select-control">
@@ -256,14 +263,14 @@
         <section class="rack-preview-section">
           <div class="rack-preview-heading">
             <div><span class="route-caption">VISTA FRONTAL</span><strong>Panel técnico por tipo</strong></div>
-            <span class="schematic-badge">ESQUEMA</span>
+            <span class="schematic-badge">ESQUEMA · DOBLE CLIC PARA AMPLIAR</span>
           </div>
           <div id="rack-preview" class="rack-preview" aria-label="Vista frontal esquemática; selecciona un puerto para seguir la ruta"></div>
           <div id="port-search-result" class="port-search-result hidden" role="status">
             <span id="port-search-result-text"></span>
             <button id="btn-open-port-result" type="button">Ver puerto en detalle ↗</button>
           </div>
-          <p class="rack-disclaimer">Haz clic en el panel para ampliarlo. La vista es esquemática; no representa mediciones físicas.</p>
+          <p class="rack-disclaimer">Haz clic en el panel o en un equipo de la topología para ampliarlo. La vista es esquemática; no representa mediciones físicas.</p>
           <button id="btn-open-device-detail" class="rack-open-button">Ampliar panel frontal <span>↗</span></button>
           <button id="btn-open-rack" class="rack-open-button">Ver todos los equipos en racks <span>↗</span></button>
         </section>
@@ -397,6 +404,8 @@
               </select>
             </label>
           </div>
+          <div id="odf-fiber-guide" class="odf-fiber-guide hidden" aria-label="Guía de colores y ejes de fibra"></div>
+          <div id="slot-port-guide" class="slot-port-guide hidden" aria-label="Guía de ranuras y puertos"></div>
           <div id="device-detail-render"></div>
           <div id="device-route-trace" class="device-route-trace"></div>
           <p class="device-detail-disclaimer">Usa Ctrl + rueda o los controles para acercar puertos. Los colores ODF se asignan explícitamente por puerto; no se infieren de filas no relacionadas del Excel.</p>
@@ -433,13 +442,12 @@
                 </select>
                 <select id="device-port-bulk-buffer" name="buffer" aria-label="Aplicar color de buffer en lote">
                   <option value="">Mantener buffer</option>
-                  <option value="AZUL">Azul</option><option value="NARANJA">Naranja</option>
-                  <option value="VERDE">Verde</option><option value="MARRON">Marrón</option>
-                  <option value="MORA">Mora</option><option value="GRIS">Gris</option>
-                  <option value="BLANCO">Blanco</option><option value="ROJO">Rojo</option>
-                  <option value="NEGRO">Negro</option><option value="AMARILLO">Amarillo</option>
-                  <option value="VIOLETA">Violeta</option><option value="ROSA">Rosa</option>
-                  <option value="AGUA">Agua</option>
+                  <option value="AZUL">1 · Azul</option><option value="NARANJA">2 · Naranja</option>
+                  <option value="VERDE">3 · Verde</option><option value="MARRON">4 · Marrón</option>
+                  <option value="GRIS">5 · Gris</option><option value="BLANCO">6 · Blanco</option>
+                  <option value="ROJO">7 · Rojo</option><option value="NEGRO">8 · Negro</option>
+                  <option value="AMARILLO">9 · Amarillo</option><option value="MORA">10 · Mora</option>
+                  <option value="ROSA">11 · Rosa</option><option value="AGUA">12 · Agua</option>
                 </select>
               </div>
               <label>Prefijo para alias numerados<input name="alias_prefix" maxlength="80" placeholder="Ej. TRONCAL"></label>
@@ -456,11 +464,22 @@
               <div><span class="route-caption">CONECTIVIDAD</span><strong>Enlace manual punto a punto</strong></div>
             </div>
             <form id="manual-link-form" class="manual-link-form">
-              <label>Puerto origen<select id="manual-link-source-port" name="from_port_key" required></select></label>
-              <label>Equipo destino<select id="manual-link-target-node" name="to_node" required></select></label>
-              <label>Puerto destino<select id="manual-link-target-port" name="to_port_key" required></select></label>
+              <p class="device-detail-disclaimer">Escribe en cada filtro para acotar la lista y luego selecciona la opción exacta; no se preseleccionan equipos ni puertos.</p>
+              <label class="manual-link-field">Puerto origen
+                <input id="manual-link-source-search" class="manual-link-filter" type="search" placeholder="Escribe nombre o alias del puerto" autocomplete="off">
+                <select id="manual-link-source-port" name="from_port_key" required></select>
+              </label>
+              <label class="manual-link-field">Equipo destino
+                <input id="manual-link-target-search" class="manual-link-filter" type="search" placeholder="Escribe OLT, EDFA, CHASIS u ODF" autocomplete="off">
+                <select id="manual-link-target-node" name="to_node" required></select>
+              </label>
+              <label class="manual-link-field">Puerto destino
+                <input id="manual-link-target-port-search" class="manual-link-filter" type="search" placeholder="Escribe nombre o alias del puerto" autocomplete="off">
+                <select id="manual-link-target-port" name="to_port_key" required></select>
+              </label>
               <label>Descripción<input name="label" maxlength="200" placeholder="Tipo de fibra / nota"></label>
-              <label>Conexión que se reemplaza
+              <label class="manual-link-field">Conexión que se reemplaza
+                <input id="manual-link-replace-search" class="manual-link-filter" type="search" placeholder="Filtra por equipo o etiqueta" autocomplete="off">
                 <select id="manual-link-replace-edge" name="replace_edge_id">
                   <option value="">No reemplazar · agregar segmento</option>
                 </select>
@@ -536,6 +555,6 @@
   </section>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261221"></script>
+  <script type="module" src="js/hub-ui.js?v=20261225"></script>
 </body>
 </html>

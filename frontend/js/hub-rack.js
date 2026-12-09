@@ -1,19 +1,23 @@
 const SVG_NS = "http://www.w3.org/2000/svg";
-const BUFFER_COLORS = {
-  AZUL: "#2775d2",
-  NARANJA: "#e87922",
-  VERDE: "#258850",
-  MARRON: "#815438",
-  MORA: "#7651a8",
-  GRIS: "#78828c",
-  BLANCO: "#dce5eb",
-  ROJO: "#c33b45",
-  NEGRO: "#27313b",
-  AMARILLO: "#d2ad24",
-  VIOLETA: "#8257bd",
-  ROSA: "#d96d9c",
-  AGUA: "#36aeb4",
-};
+export const BUFFER_COLOR_SEQUENCE = [
+  { number: 1, value: "AZUL", label: "Azul", color: "#2775d2" },
+  { number: 2, value: "NARANJA", label: "Naranja", color: "#e87922" },
+  { number: 3, value: "VERDE", label: "Verde", color: "#258850" },
+  { number: 4, value: "MARRON", label: "Marrón", color: "#815438" },
+  { number: 5, value: "GRIS", label: "Gris", color: "#78828c" },
+  { number: 6, value: "BLANCO", label: "Blanco", color: "#dce5eb" },
+  { number: 7, value: "ROJO", label: "Rojo", color: "#c33b45" },
+  { number: 8, value: "NEGRO", label: "Negro", color: "#27313b" },
+  { number: 9, value: "AMARILLO", label: "Amarillo", color: "#d2ad24" },
+  { number: 10, value: "MORA", label: "Mora", color: "#7651a8" },
+  { number: 11, value: "ROSA", label: "Rosa", color: "#d96d9c" },
+  { number: 12, value: "AGUA", label: "Agua", color: "#36aeb4" },
+];
+
+const BUFFER_COLORS = Object.fromEntries([
+  ...BUFFER_COLOR_SEQUENCE.map(({ value, color }) => [value, color]),
+  ["VIOLETA", "#8257bd"],
+]);
 
 const RACK_LAYERS = [
   { id: "OLT", title: "Acceso óptico", subtitle: "OLT" },
@@ -85,7 +89,7 @@ function drawDeviceBase(svg, node, subtitle) {
 
 function drawConnector(svg, x, y, label, options = {}) {
   const group = svgElement("g", {
-    class: `front-connector${options.dark ? " dark" : ""}${options.empty ? " empty" : ""}`,
+    class: `front-connector${options.connectorClass ? " " + options.connectorClass : ""}${options.dark ? " dark" : ""}${options.empty ? " empty" : ""}`,
   });
   makePortInteractive(group, options.portKey, options.portLabel || label);
   const title = svgElement("title", {}, options.description || label);
@@ -186,19 +190,30 @@ function drawOltFront(svg, node, focusedPorts = []) {
 
 function drawEdfaFront(svg, node) {
   svg.appendChild(svgElement("rect", { x: 36, y: 78, width: 192, height: 238, rx: 5, class: "front-control-panel" }));
-  appendText(svg, 50, 98, "PANEL DE CONTROL", "front-section-label");
-  svg.appendChild(svgElement("rect", { x: 52, y: 110, width: 160, height: 96, rx: 4, class: "front-display" }));
-  appendText(svg, 132, 146, "SIN TELEMETRÍA", "front-display-text", { "text-anchor": "middle" });
-  appendText(svg, 132, 164, "LECTURAS NO DISPONIBLES", "front-display-subtext", { "text-anchor": "middle" });
-  for (let index = 0; index < 4; index += 1) {
-    svg.appendChild(svgElement("circle", { cx: 69 + index * 39, cy: 239, r: 11, class: "front-control-button" }));
-  }
-  appendText(svg, 50, 286, "PWR  ·  ALM  ·  OPT", "front-small-label");
+  appendText(svg, 50, 98, "PON IN · AZUL · REFERENCIAS OLT", "front-section-label");
+  const inputs = node.meta?.olts || [];
+  inputs.slice(0, 8).forEach((input, index) => {
+    const x = 49 + (index % 2) * 84;
+    const y = 110 + Math.floor(index / 2) * 24;
+    const label = `${input.olt} · S${input.slot}/P${input.pon}`;
+    const portKey = `pon-in-${input.slot}-${input.pon}`;
+    const group = svgElement("g", { class: "front-pon-input" });
+    makePortInteractive(group, portKey, label);
+    group.appendChild(svgElement("title", {}, `${label} · entrada óptica EDFA`));
+    group.appendChild(svgElement("rect", { x, y, width: 78, height: 18, rx: 3, class: "front-pon-input-body front-pon-input-body--azul" }));
+    group.appendChild(svgElement("circle", { cx: x + 7, cy: y + 9, r: 3, class: "front-pon-input-led" }));
+    appendText(group, x + 13, y + 12, label, "front-pon-input-label");
+    svg.appendChild(group);
+  });
+  if (inputs.length > 8) appendText(svg, 50, 211, `+${inputs.length - 8} entradas · ver referencias`, "front-small-label");
+  appendText(svg, 50, 244, "ESTADO / TELEMETRÍA", "front-section-label");
+  appendText(svg, 50, 260, "NO DISPONIBLE", "front-display-subtext");
+  appendText(svg, 50, 291, "PWR  ·  ALM  ·  OPT", "front-small-label");
 
   const ports = node.meta?.coms || [];
   const banks = [
-    { prefix: "COM 1:", title: "BANCO COM 1 · ENTRADAS ÓPTICAS" },
-    { prefix: "COM 2:", title: "BANCO COM 2 · ENTRADAS ÓPTICAS" },
+    { prefix: "COM 1:", title: "SALIDAS COM 1 · VERDE" },
+    { prefix: "COM 2:", title: "SALIDAS COM 2 · VERDE" },
   ];
   banks.forEach((bank, bankIndex) => {
     const y = 82 + bankIndex * 119;
@@ -215,6 +230,7 @@ function drawEdfaFront(svg, node) {
           description: `${port} · puerto registrado en el Excel`,
           portKey: com ? `com-${com[1]}-${com[2]}` : `com-${ports.indexOf(port) + 1}`,
           portLabel: port,
+          connectorClass: "front-connector--verde",
         });
       } else {
         svg.appendChild(svgElement("rect", { x, y: y + 34, width: 25, height: 35, rx: 3, class: "front-connector-body empty" }));

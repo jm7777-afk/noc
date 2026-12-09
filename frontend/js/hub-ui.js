@@ -21,10 +21,10 @@ import {
   updateNodeTechnical,
   updateProject,
 } from "./hub-api.js?v=20261214";
-import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261217";
-import { renderGraph } from "./hub-render.js?v=20261217";
+import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261225";
+import { renderGraph } from "./hub-render.js?v=20261225";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
-import { getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261217";
+import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261225";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -95,10 +95,16 @@ const els = {
   devicePortCreateForm: byId("device-port-create-form"),
   deviceBufferModeWrap: byId("device-buffer-mode-wrap"),
   deviceBufferMode: byId("device-buffer-mode"),
+  odfFiberGuide: byId("odf-fiber-guide"),
+  slotPortGuide: byId("slot-port-guide"),
   manualLinkForm: byId("manual-link-form"),
+  manualLinkSourceSearch: byId("manual-link-source-search"),
   manualLinkSourcePort: byId("manual-link-source-port"),
+  manualLinkTargetSearch: byId("manual-link-target-search"),
   manualLinkTargetNode: byId("manual-link-target-node"),
+  manualLinkTargetPortSearch: byId("manual-link-target-port-search"),
   manualLinkTargetPort: byId("manual-link-target-port"),
+  manualLinkReplaceSearch: byId("manual-link-replace-search"),
   manualLinkReplaceEdge: byId("manual-link-replace-edge"),
   manualLinkList: byId("manual-link-list"),
   routeChangeHistory: byId("route-change-history"),
@@ -129,6 +135,8 @@ let devicePorts = [];
 let deviceZoom = 1;
 let pendingRouteSimulation = null;
 let activePortSearchKey = null;
+let routeTrail = [];
+let routeTrailIndex = -1;
 let frontRouteTraversal = {
   nodeIds: [],
   edgeIds: [],
@@ -152,6 +160,7 @@ function setApiStatus(online, message) {
 }
 
 function filters() {
+  const parsedRoute = parseRouteQuery(els.search.value);
   return {
     query: els.search.value.trim(),
     layer: els.layer.value,
@@ -160,7 +169,10 @@ function filters() {
     route: Object.fromEntries([
       "olt", "slot", "pon", "edfa", "com", "chasis", "chasis-slot",
       "splitter", "odf", "odf-feeder", "buffer", "hilo",
-    ].map(key => [key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase()), byId(`route-${key}`).value.trim()])),
+    ].map(key => {
+      const field = key.replace(/-([a-z])/g, (_, letter) => letter.toUpperCase());
+      return [field, byId(`route-${key}`).value.trim() || parsedRoute[field] || ""];
+    })),
   };
 }
 
@@ -175,6 +187,8 @@ function hasActiveFilters(activeFilters) {
 }
 
 function clearFrontRoute() {
+  routeTrail = [];
+  routeTrailIndex = -1;
   frontRouteTraversal = {
     nodeIds: [],
     edgeIds: [],
@@ -186,6 +200,247 @@ function clearFrontRoute() {
   routeSelectedPort = null;
 }
 
+function copyRouteTraversal(traversal = frontRouteTraversal) {
+  return {
+    nodeIds: [...traversal.nodeIds],
+    edgeIds: [...traversal.edgeIds],
+    direction: traversal.direction,
+    activeEdgeId: traversal.activeEdgeId,
+  };
+}
+
+function routeSnapshot(nodeId) {
+  return {
+    nodeId,
+    traversal: copyRouteTraversal(),
+    selectedPort: routeSelectedPort ? { ...routeSelectedPort } : null,
+  };
+}
+
+function pushRouteSnapshot(nodeId) {
+  routeTrail = routeTrail.slice(0, routeTrailIndex + 1);
+  routeTrail.push(routeSnapshot(nodeId));
+  routeTrailIndex = routeTrail.length - 1;
+}
+
+function restoreRouteHistory(index) {
+  const snapshot = routeTrail[index];
+  if (!snapshot) return;
+  routeTrailIndex = index;
+  selectedNodeId = snapshot.nodeId;
+  frontRouteTraversal = copyRouteTraversal(snapshot.traversal);
+  routeSelectedPort = snapshot.selectedPort ? { ...snapshot.selectedPort } : null;
+  frontRouteChoices = [];
+  frontRouteMessage = "";
+  render();
+  if (!els.deviceModal.classList.contains("hidden")) openDeviceDetail();
+}
+
+function renderRouteNavigation(node) {
+  if (routeTrail.length < 2 || routeTrail[routeTrailIndex]?.nodeId !== node.external_id) return null;
+  const navigation = document.createElement("nav");
+  navigation.className = "route-history-nav";
+  navigation.setAttribute("aria-label", "Historial de navegación de la ruta");
+  const back = document.createElement("button");
+  back.type = "button";
+  back.className = "route-history-arrow";
+  back.textContent = "←";
+  back.title = "Retroceder en la ruta";
+  back.setAttribute("aria-label", back.title);
+  back.disabled = routeTrailIndex <= 0;
+  back.addEventListener("click", () => restoreRouteHistory(routeTrailIndex - 1));
+  const breadcrumbs = document.createElement("div");
+  breadcrumbs.className = "route-breadcrumbs";
+  const currentPath = frontRouteTraversal.nodeIds.length
+    ? frontRouteTraversal.nodeIds
+    : [node.external_id];
+  currentPath.forEach((nodeId, pathIndex) => {
+    if (pathIndex) {
+      const separator = document.createElement("span");
+      separator.className = "route-breadcrumb-separator";
+      separator.textContent = "›";
+      breadcrumbs.appendChild(separator);
+    }
+    let snapshotIndex = -1;
+    for (let index = routeTrailIndex; index >= 0; index -= 1) {
+      const item = routeTrail[index];
+      if (
+        item.nodeId === nodeId
+        && (item.traversal.nodeIds.length === pathIndex + 1
+          && item.traversal.nodeIds.every((id, indexInPath) => id === currentPath[indexInPath])
+          || pathIndex === 0 && item.traversal.nodeIds.length === 0)
+      ) {
+        snapshotIndex = index;
+        break;
+      }
+    }
+    const crumb = document.createElement("button");
+    crumb.type = "button";
+    crumb.className = "route-breadcrumb";
+    const name = document.createElement("span");
+    name.textContent = nodeId;
+    crumb.appendChild(name);
+    if (pathIndex > 0) {
+      const edge = sourceGraph.edges.find(item => item.id === frontRouteTraversal.edgeIds[pathIndex - 1]);
+      const routeNode = sourceGraph.byExternal.get(nodeId);
+      if (edge && routeNode) {
+        const peer = sourceGraph.byExternal.get(nodeId === edge.from ? edge.to : edge.from);
+        const endpoint = edge.from === nodeId ? "from" : "to";
+        const port = document.createElement("small");
+        port.textContent = edgePortLabel(routeNode, edge, endpoint);
+        port.title = peer ? `Conectado a ${peer.external_id}` : "";
+        crumb.appendChild(port);
+      }
+    }
+    if (pathIndex === currentPath.length - 1) crumb.setAttribute("aria-current", "location");
+    crumb.disabled = snapshotIndex < 0 || pathIndex === currentPath.length - 1;
+    crumb.addEventListener("click", () => restoreRouteHistory(snapshotIndex));
+    breadcrumbs.appendChild(crumb);
+  });
+  const forward = document.createElement("button");
+  forward.type = "button";
+  forward.className = "route-history-arrow";
+  forward.textContent = "→";
+  forward.title = "Avanzar en la ruta";
+  forward.setAttribute("aria-label", forward.title);
+  forward.disabled = routeTrailIndex >= routeTrail.length - 1;
+  forward.addEventListener("click", () => restoreRouteHistory(routeTrailIndex + 1));
+  navigation.append(back, breadcrumbs, forward);
+  return navigation;
+}
+
+function normalizeText(value) {
+  return String(value ?? "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .toLocaleLowerCase();
+}
+
+function matchesAnyNumber(value, needle) {
+  const source = String(value ?? "").match(/[0-9]+/)?.[0];
+  const query = String(needle ?? "").match(/[0-9]+/)?.[0];
+  return Boolean(source && query && source === query);
+}
+
+function findExternalNode(graph, layer, value) {
+  const needle = normalizeText(value);
+  const number = String(value ?? "").match(/[0-9]+$/)?.[0];
+  const candidates = graph.nodes.filter(node => node.layer === layer);
+  if (number) {
+    const exact = candidates.filter(node => String(node.external_id).match(/[0-9]+$/)?.[0] === number);
+    if (exact.length) return exact[0];
+  }
+  const byName = candidates.filter(node => normalizeText(node.external_id).includes(needle));
+  return byName.length === 1 ? byName[0] : null;
+}
+
+function comRefKey(value) {
+  const text = String(value ?? "").replace(/\s+/g, "");
+  const match = text.match(/^COM(\d+):(\d+)$/i);
+  return match ? { com: match[1], port: match[2], key: `${match[1]}:${match[2]}` } : null;
+}
+
+function resolvePortFocus(graph, request) {
+  const { olt, slot, pon } = request;
+  if (olt && slot && pon) {
+    const oltNumber = String(olt).match(/[0-9]+/)?.[0];
+    const slotNumber = String(slot).match(/[0-9]+/)?.[0];
+    const requestedPon = String(pon).match(/[0-9]+/)?.[0];
+    if (!oltNumber || !slotNumber || !requestedPon) return null;
+    const oltNodes = graph.nodes.filter(node => (
+      node.layer === "OLT"
+      && String(node.external_id).match(/[0-9]+$/)?.[0] === oltNumber
+    ));
+    if (oltNodes.length !== 1) return { node: null };
+
+    const node = oltNodes[0];
+    const slotPorts = (node.meta?.ports || []).filter(port => (
+      String(port.slot).match(/[0-9]+/)?.[0] === slotNumber
+    ));
+    const portNumberMatches = slotPorts.filter(port => (
+      String(port.port ?? "").match(/[0-9]+/)?.[0] === requestedPon
+    ));
+    const ponMatches = slotPorts.filter(port => (
+      String(port.pon ?? "").match(/[0-9]+/)?.[0] === requestedPon
+    ));
+    const matches = portNumberMatches.length ? portNumberMatches : ponMatches;
+    const port = matches.length === 1 ? matches[0] : null;
+    return {
+      node,
+      port,
+      portKey: port ? `olt-${portSlug(port.slot)}-${portSlug(port.pon)}-${portSlug(port.port)}` : null,
+      label: port ? `Slot ${port.slot} · PON ${port.pon}:${port.port}` : null,
+    };
+  }
+
+  const { edfa, com } = request;
+  if (edfa && com) {
+    const node = findExternalNode(graph, "EDFA", edfa);
+    if (!node) return { node: null };
+    const ref = comRefKey(com);
+    const matches = (node.meta?.coms || []).filter(value => ref
+      ? comRefKey(value)?.key === ref.key
+      : matchesAnyNumber(value, com));
+    if (matches.length === 1) {
+      const parsed = comRefKey(matches[0]) || { com, port: com };
+      return {
+        node,
+        portKey: `com-${parsed.com}-${parsed.port}`,
+        label: `COM ${parsed.com}:${parsed.port}`,
+      };
+    }
+    return { node, port: null };
+  }
+
+  const { chasis, chasisSlot } = request;
+  if (chasis && chasisSlot) {
+    const node = findExternalNode(graph, "CHASIS", chasis);
+    if (!node) return { node: null };
+    const ref = String(chasisSlot).match(/[sS]?([0-9]+)\s*:\s*([0-9]+)/);
+    const inputs = (node.meta?.inputs || []).map((value, index) => ({ value, index, kind: "in" }));
+    const outputs = (node.meta?.outputs || []).map((value, index) => ({ value, index, kind: "ou" }));
+    const match = ref
+      ? [...inputs, ...outputs].find(candidate => candidate.value.toLowerCase().includes(`s${ref[1]}:${ref[2]}`))
+      : [...inputs, ...outputs].find(candidate => matchesAnyNumber(candidate.value, chasisSlot));
+    if (match) {
+      return {
+        node,
+        portKey: `${match.kind}-${match.index + 1}`,
+        label: match.value,
+      };
+    }
+    return { node, port: null };
+  }
+
+  const { odf, buffer, hilo } = request;
+  if (odf && (buffer || hilo)) {
+    const needle = normalizeText(odf);
+    const nodes = graph.nodes.filter(node => node.layer === "ODF" && normalizeText(node.external_id).includes(needle));
+    if (nodes.length !== 1) return { node: null };
+    const node = nodes[0];
+    const overrides = node.meta?.port_overrides || {};
+    if (buffer) {
+      const override = Object.entries(overrides).find(([key, value]) => (
+        key.startsWith("odf-") && normalizeText(String(value?.buffer)) === normalizeText(buffer)
+      ));
+      if (override) return { node, portKey: override[0], label: `Buffer ${buffer}` };
+    }
+    if (hilo) {
+      const row = String(hilo).match(/[0-9]+/)?.[0];
+      if (row) return { node, portKey: `odf-r${row}-c1`, label: `Hilo ${hilo}` };
+    }
+    return { node, label: buffer ? `Buffer ${buffer}` : `Hilo ${hilo}` };
+  }
+
+  return null;
+}
+
+async function expandNodeFront(node) {
+  selectNode(node);
+  await openDeviceDetail();
+  setDeviceExpanded(true);
+}
+
 function getPortSearchFocus() {
   if (!sourceGraph) return null;
   const parsed = parseRouteQuery(els.search.value);
@@ -194,42 +449,23 @@ function getPortSearchFocus() {
     olt: route.olt || parsed.olt,
     slot: route.slot || parsed.slot,
     pon: route.pon || parsed.pon,
+    edfa: route.edfa || parsed.edfa,
+    com: route.com || parsed.com,
+    chasis: route.chasis || parsed.chasis,
+    chasisSlot: route.chasisSlot || parsed.chasisSlot,
+    odf: route.odf || parsed.odf,
+    buffer: route.buffer || parsed.buffer,
+    hilo: route.hilo || parsed.hilo,
   };
-  if (!request.olt || !request.slot || !request.pon) return null;
-
-  const key = `${request.olt}:${request.slot}:${request.pon}`;
-  const oltNumber = String(request.olt).match(/[0-9]+/)?.[0];
-  const slotNumber = String(request.slot).match(/[0-9]+/)?.[0];
-  const requestedPon = String(request.pon).match(/[0-9]+/)?.[0];
-  if (!oltNumber || !slotNumber || !requestedPon) return null;
-  const oltNodes = sourceGraph.nodes.filter(node => (
-    node.layer === "OLT"
-    && String(node.external_id).match(/[0-9]+$/)?.[0] === oltNumber
-  ));
-  if (oltNodes.length !== 1) return { key, request, node: null, port: null };
-
-  const node = oltNodes[0];
-  const slotPorts = (node.meta?.ports || []).filter(port => (
-    String(port.slot).match(/[0-9]+/)?.[0] === slotNumber
-  ));
-  const portNumberMatches = slotPorts.filter(port => (
-    String(port.port ?? "").match(/[0-9]+/)?.[0] === requestedPon
-  ));
-  const ponMatches = slotPorts.filter(port => (
-    String(port.pon ?? "").match(/[0-9]+/)?.[0] === requestedPon
-  ));
-  const matches = portNumberMatches.length ? portNumberMatches : ponMatches;
-  return {
-    key,
-    request,
-    node,
-    port: matches.length === 1 ? matches[0] : null,
-  };
+  const key = Object.values(request).join("|");
+  const focus = resolvePortFocus(sourceGraph, request);
+  return focus ? { key, request, ...focus } : null;
 }
 
 function focusedPortForNode(node) {
   const focus = getPortSearchFocus();
-  return focus?.node?.external_id === node.external_id ? focus.port : null;
+  if (!focus || focus.node?.external_id !== node.external_id) return null;
+  return focus.portKey ? focus : null;
 }
 
 function portSlug(value) {
@@ -240,15 +476,14 @@ function updatePortSearchResult(focus) {
   const visible = Boolean(focus?.request && focus.node);
   els.portSearchResult.classList.toggle("hidden", !visible);
   if (!visible) return;
-  if (!focus.port) {
+  if (!focus.portKey) {
     els.portSearchResultText.textContent =
-      `No se encontró un puerto único para OLT ${focus.request.olt} · slot ${focus.request.slot} · PON/puerto ${focus.request.pon}.`;
+      `Se encontró ${focus.node.external_id} (${focus.node.layer}) · ${focus.label ?? ""}, pero no se identificó un puerto único.`;
     byId("btn-open-port-result").classList.add("hidden");
     return;
   }
-  const { slot, pon, port } = focus.port;
   els.portSearchResultText.textContent =
-    `${focus.node.external_id} · slot ${slot} · PON ${pon}:${port} seleccionado`;
+    `${focus.node.external_id} · ${focus.label} seleccionado`;
   byId("btn-open-port-result").classList.remove("hidden");
 }
 
@@ -586,7 +821,7 @@ function routePortCaption(node, edge, endpoint) {
   return `${edgePortLabel(node, edge, endpoint)}${peer ? ` · ${peer.external_id}` : ""}`;
 }
 
-function renderRoutePortTrace(node) {
+function renderRoutePortTrace(node, includeNavigation = false) {
   let nodeIds = frontRouteTraversal.nodeIds;
   let edgeIds = frontRouteTraversal.edgeIds;
   let searchEdges = [];
@@ -607,6 +842,10 @@ function renderRoutePortTrace(node) {
   const heading = document.createElement("strong");
   heading.textContent = "ENTRADA / SALIDA POR EQUIPO";
   section.appendChild(heading);
+  if (includeNavigation) {
+    const navigation = renderRouteNavigation(node);
+    if (navigation) section.appendChild(navigation);
+  }
   const tracingUpstream = frontRouteTraversal.direction === "upstream";
   const activeEdge = frontRouteTraversal.activeEdgeId
     ? sourceGraph.edges.find(edge => edge.id === frontRouteTraversal.activeEdgeId)
@@ -722,6 +961,12 @@ function followFrontEdge(edge, node) {
   if (!nextNode) return;
   const direction = edge.from === node.external_id ? "downstream" : "upstream";
 
+  if (routeTrail[routeTrailIndex]?.nodeId !== node.external_id) {
+    routeTrail = [routeSnapshot(node.external_id)];
+    routeTrailIndex = 0;
+  } else {
+    routeTrail = routeTrail.slice(0, routeTrailIndex + 1);
+  }
   if (!visibleGraph.byExternal.has(nextId)) {
     els.layer.value = "";
     els.feeder.value = "";
@@ -751,6 +996,7 @@ function followFrontEdge(edge, node) {
   frontRouteTraversal.activeEdgeId = edge.id;
   routeSelectedPort = targetPortForEdge(edge, nextNode);
   selectedNodeId = nextId;
+  pushRouteSnapshot(nextId);
   render();
   if (!els.deviceModal.classList.contains("hidden")) openDeviceDetail();
 }
@@ -910,6 +1156,9 @@ function showRoute(node) {
     els.route.append(caption, text);
     return;
   }
+  els.route.appendChild(caption);
+  const navigation = renderRouteNavigation(node);
+  if (navigation) els.route.appendChild(navigation);
   const traversingCurrent = frontRouteTraversal.nodeIds.length > 1
     && frontRouteTraversal.nodeIds[frontRouteTraversal.nodeIds.length - 1] === node.external_id;
   const routeGraph = hasActiveFilters(filters()) && visibleGraph?.byExternal.has(node.external_id)
@@ -947,12 +1196,12 @@ function showRoute(node) {
     suffix.textContent = ` · ${downstream} equipos aguas abajo`;
     text.appendChild(suffix);
   }
-  els.route.append(caption, text);
+  els.route.appendChild(text);
   const portTrace = renderRoutePortTrace(node);
   els.deviceRouteTrace.replaceChildren();
   if (portTrace) {
     els.route.appendChild(portTrace);
-    els.deviceRouteTrace.appendChild(renderRoutePortTrace(node));
+    els.deviceRouteTrace.appendChild(renderRoutePortTrace(node, true));
   }
 
   if (node.layer === "ODF" && !downstream && !frontRouteMessage) {
@@ -1028,12 +1277,14 @@ function render() {
     selected: selectedNodeId,
     mode: viewMode,
     routeActive,
-    portFocus: portFocus?.port ? {
+    portFocus: portFocus?.portKey ? {
       nodeId: portFocus.node.external_id,
-      slot: portFocus.port.slot,
-      pon: portFocus.port.port ?? portFocus.port.pon,
+      slot: portFocus.slot,
+      pon: portFocus.pon,
+      label: portFocus.label,
     } : null,
     traversedEdgeIds: new Set(frontRouteTraversal.edgeIds),
+    onExpand: async node => { await expandNodeFront(node); },
     onSelect: selectNode,
     onZoomChange: zoom => { byId("btn-zoom-reset").textContent = `${Math.round(zoom * 100)}%`; },
   });
@@ -1168,6 +1419,201 @@ function renderPortOptions(select, ports, emptyLabel) {
   select.replaceChildren(...options);
 }
 
+function renderOdfFiberGuide(node) {
+  const visible = node.layer === "ODF";
+  els.odfFiberGuide.classList.toggle("hidden", !visible);
+  els.odfFiberGuide.replaceChildren();
+  if (!visible) return;
+  const axes = document.createElement("p");
+  axes.className = "odf-fiber-axes";
+  axes.textContent = "BUFFER · eje vertical / columnas  →  HILO · eje horizontal / filas";
+  const colors = document.createElement("div");
+  colors.className = "odf-fiber-colors";
+  for (const fiber of BUFFER_COLOR_SEQUENCE) {
+    const item = document.createElement("span");
+    item.className = "odf-fiber-color";
+    item.title = `${fiber.number} · ${fiber.label}`;
+    const swatch = document.createElement("i");
+    swatch.style.backgroundColor = fiber.color;
+    const label = document.createElement("span");
+    label.textContent = `${fiber.number} · ${fiber.label}`;
+    item.append(swatch, label);
+    colors.appendChild(item);
+  }
+  els.odfFiberGuide.append(axes, colors);
+}
+
+function renderSlotPortGuide(node) {
+  els.slotPortGuide.classList.remove("hidden");
+  els.slotPortGuide.replaceChildren();
+  const title = document.createElement("div");
+  title.className = "slot-port-guide-title";
+  title.textContent = "GUÍA DE RANURAS Y PUERTOS";
+  els.slotPortGuide.appendChild(title);
+  const rows = [];
+  if (node.layer === "OLT") {
+    rows.push(["Ranuras", "Verticales = slot (tarjetas). Los conectores de la ranura son los PON del slot."]);
+    rows.push(["Puerto", "Slot N · PON X:Y"]);
+  } else if (node.layer === "EDFA") {
+    rows.push(["PON IN", "Azul · referencias de OLT (slot / PON de origen)."]);
+    rows.push(["COM OUT", "Verde · salidas COM 1:1 … COM 2:N."]);
+  } else if (node.layer === "CHASIS") {
+    rows.push(["Entradas", "IN 1…N · referencias EDFA COM X:Y."]);
+    rows.push(["Splitter", `Relación ${node.meta?.ratio ?? "1:2 / 1:4"} (1 a 2 o 1 a 4).`]);
+    rows.push(["Salidas", "OU 1…N · CHASIS N · Sx:y hacia ODF."]);
+  } else if (node.layer === "ODF") {
+    rows.push(["Buffers", "Columnas verticales (eje X): 1 Azul … 12 Agua."]);
+    rows.push(["Hilos", "Filas horizontales (eje Y) por número de hilo."]);
+  }
+  const list = document.createElement("dl");
+  list.className = "slot-port-guide-list";
+  for (const [term, detail] of rows) {
+    const row = document.createElement("div");
+    row.className = "slot-port-guide-row";
+    const dt = document.createElement("dt");
+    dt.textContent = term;
+    const dd = document.createElement("dd");
+    dd.textContent = detail;
+    row.append(dt, dd);
+    list.appendChild(row);
+  }
+  els.slotPortGuide.appendChild(list);
+}
+
+function filterManualLinkOptions(input, select) {
+  const terms = input.value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+  for (const option of select.options) {
+    const text = `${option.textContent} ${option.value}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
+    option.hidden = Boolean(option.value) && !terms.every(term => text.includes(term));
+  }
+  if (select.selectedOptions[0]?.hidden) select.value = "";
+}
+
+let linkComboInput = null;
+let linkComboSelect = null;
+let linkComboListbox = null;
+let linkComboHighlighted = -1;
+
+function closeLinkCombo() {
+  if (linkComboListbox) {
+    linkComboListbox.remove();
+    linkComboListbox = null;
+  }
+  linkComboInput = null;
+  linkComboSelect = null;
+  linkComboHighlighted = -1;
+}
+
+function bindLinkCombo(input, select) {
+  function visibleOptions() {
+    const terms = input.value.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
+    const out = [];
+    for (const option of select.options) {
+      if (!option.value) continue;
+      const text = `${option.textContent} ${option.value}`.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLocaleLowerCase();
+      if (terms.length && !terms.every(term => text.includes(term))) continue;
+      out.push({ element: option, label: option.textContent, value: option.value });
+    }
+    return out;
+  }
+
+  function renderListbox() {
+    if (linkComboListbox) linkComboListbox.remove();
+    const matches = visibleOptions();
+    linkComboListbox = document.createElement("div");
+    linkComboListbox.className = "manual-link-listbox";
+    linkComboListbox.setAttribute("role", "listbox");
+    linkComboListbox.style.cssText = `
+      position: fixed;
+      z-index: 60;
+      border: 1px solid #344d63;
+      border-top: 0;
+      border-radius: 0 0 4px 4px;
+      background: #081522;
+      color: var(--text);
+      font-size: 9px;
+      max-height: 220px;
+      overflow-y: auto;
+      display: none;
+    `;
+    const rect = input.getBoundingClientRect();
+    linkComboListbox.style.left = `${rect.left + window.scrollX}px`;
+    linkComboListbox.style.top = `${rect.bottom + window.scrollY}px`;
+    linkComboListbox.style.width = `${rect.width}px`;
+    if (!matches.length) {
+      linkComboListbox.style.display = "block";
+      const empty = document.createElement("div");
+      empty.className = "manual-link-option manual-link-option--empty";
+      empty.textContent = "Sin coincidencias";
+      linkComboListbox.appendChild(empty);
+    } else {
+      linkComboListbox.style.display = "block";
+      matches.forEach((match, index) => {
+        const item = document.createElement("div");
+        item.className = `manual-link-option${index === linkComboHighlighted ? " manual-link-option--active" : ""}`;
+        item.setAttribute("role", "option");
+        item.textContent = match.label;
+        item.dataset.value = match.value;
+        item.addEventListener("mousedown", event => {
+          event.preventDefault();
+          pickLinkCombo(match.value, match.label);
+        });
+        linkComboListbox.appendChild(item);
+      });
+    }
+    document.body.appendChild(linkComboListbox);
+    input.setAttribute("aria-expanded", String(matches.length > 0));
+  }
+
+  function pickLinkCombo(value, label) {
+    select.value = value;
+    input.value = label;
+    closeLinkCombo();
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  }
+
+  input.addEventListener("input", () => {
+    linkComboHighlighted = -1;
+    renderListbox();
+  });
+  input.addEventListener("focus", renderListbox);
+  input.addEventListener("blur", () => {
+    setTimeout(closeLinkCombo, 180);
+  });
+  input.addEventListener("keydown", event => {
+    if (!linkComboListbox) return;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      const matches = visibleOptions();
+      linkComboHighlighted = Math.min(linkComboHighlighted + 1, matches.length - 1);
+      renderListbox();
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      linkComboHighlighted = Math.max(linkComboHighlighted - 1, -1);
+      renderListbox();
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      const matches = visibleOptions();
+      const target = linkComboHighlighted >= 0 ? matches[linkComboHighlighted] : matches[0];
+      if (target) pickLinkCombo(target.value, target.label);
+    } else if (event.key === "Escape") {
+      closeLinkCombo();
+    }
+  });
+
+  select.addEventListener("change", () => {
+    const option = select.selectedOptions[0];
+    input.value = option ? option.textContent : "";
+    closeLinkCombo();
+  });
+}
+
+document.addEventListener("mousedown", event => {
+  if (linkComboListbox && !linkComboListbox.contains(event.target) && event.target !== linkComboInput) {
+    closeLinkCombo();
+  }
+});
+
 function filteredDevicePorts(ports) {
   const query = els.devicePortSearch.value.trim().toLocaleLowerCase();
   return ports.filter(port => [
@@ -1249,13 +1695,12 @@ function renderDevicePorts(ports, node) {
       bufferLabel.textContent = "Color del buffer";
       const buffer = document.createElement("select");
       buffer.name = "buffer";
-      for (const [value, label] of [
-        ["", "Sin asignar"], ["AZUL", "Azul"], ["NARANJA", "Naranja"],
-        ["VERDE", "Verde"], ["MARRON", "Marrón"], ["MORA", "Mora"], ["GRIS", "Gris"],
-        ["BLANCO", "Blanco"], ["ROJO", "Rojo"], ["NEGRO", "Negro"],
-        ["AMARILLO", "Amarillo"], ["VIOLETA", "Violeta"], ["ROSA", "Rosa"],
-        ["AGUA", "Agua"],
-      ]) {
+      const bufferOptions = [
+        ["", "Sin asignar"],
+        ...BUFFER_COLOR_SEQUENCE.map(fiber => [fiber.value, `${fiber.number} · ${fiber.label}`]),
+      ];
+      if (port.buffer === "VIOLETA") bufferOptions.push(["VIOLETA", "Violeta · legado"]);
+      for (const [value, label] of bufferOptions) {
         const option = document.createElement("option");
         option.value = value;
         option.textContent = label;
@@ -1374,6 +1819,7 @@ async function loadTargetPortOptions() {
   try {
     const ports = await fetchPorts(currentProjectId, target.id);
     renderPortOptions(els.manualLinkTargetPort, ports, "Selecciona un puerto");
+    filterManualLinkOptions(els.manualLinkTargetPortSearch, els.manualLinkTargetPort);
   } catch (error) {
     console.error(error);
     toast(`No se pudieron cargar los puertos destino: ${error.message}`, 5000);
@@ -1381,6 +1827,10 @@ async function loadTargetPortOptions() {
 }
 
 function populateManualLinkForm(node, ports) {
+  els.manualLinkSourceSearch.value = "";
+  els.manualLinkTargetSearch.value = "";
+  els.manualLinkTargetPortSearch.value = "";
+  els.manualLinkReplaceSearch.value = "";
   renderPortOptions(els.manualLinkSourcePort, ports, "Selecciona un puerto");
   const targets = sourceGraph.nodes.filter(item => item.id !== node.id);
   const options = targets.map(target => {
@@ -1402,11 +1852,9 @@ function populateManualLinkForm(node, ports) {
     replaceOptions.push(option);
   }
   els.manualLinkReplaceEdge.replaceChildren(...replaceOptions);
+  filterManualLinkOptions(els.manualLinkSourceSearch, els.manualLinkSourcePort);
+  filterManualLinkOptions(els.manualLinkReplaceSearch, els.manualLinkReplaceEdge);
   renderPortOptions(els.manualLinkTargetPort, [], "Selecciona un equipo");
-  if (targets.length) {
-    els.manualLinkTargetNode.value = targets[0].external_id;
-    loadTargetPortOptions();
-  }
   renderManualLinks(node);
   renderRouteHistory(node);
 }
@@ -1419,6 +1867,7 @@ async function openDeviceDetail() {
   deviceZoom = 1;
   byId("btn-device-zoom-reset").textContent = "100%";
   els.deviceBufferModeWrap.classList.toggle("hidden", node.layer !== "ODF");
+  renderOdfFiberGuide(node);
   const focusedPort = focusedPortForNode(node);
   renderDeviceFront(els.deviceDetailRender, node, {
     zoom: deviceZoom,
@@ -1436,6 +1885,7 @@ async function openDeviceDetail() {
     renderDevicePorts(devicePorts, node);
     els.devicePortList.querySelector(".port-search-match")?.scrollIntoView({ block: "nearest" });
     populateManualLinkForm(node, devicePorts);
+    renderSlotPortGuide(node);
   } catch (error) {
     console.error(error);
     toast(`No se pudieron cargar los puertos: ${error.message}`, 5000);
@@ -1577,11 +2027,15 @@ function proposeRouteChange(event) {
   const values = Object.fromEntries(new FormData(els.manualLinkForm).entries());
   const target = sourceGraph?.byExternal.get(values.to_node);
   if (!source || !target) return;
+  const sourcePort = devicePorts.find(port => port.port_key === values.from_port_key);
+  const targetPort = els.manualLinkTargetPort.selectedOptions[0];
+  if (!sourcePort || !values.to_port_key || !targetPort?.value) {
+    toast("Busca y selecciona un puerto origen, un equipo destino y un puerto destino.");
+    return;
+  }
   const replaced = values.replace_edge_id
     ? sourceGraph.edges.find(edge => edge.id === values.replace_edge_id)
     : null;
-  const sourcePort = devicePorts.find(port => port.port_key === values.from_port_key);
-  const targetPort = els.manualLinkTargetPort.selectedOptions[0];
   pendingRouteSimulation = {
     project_id: currentProjectId,
     name: `Mudanza ${source.external_id} → ${target.external_id}`,
@@ -1882,6 +2336,21 @@ function setLayer(layer) {
 
 const diagramPanel = document.querySelector(".diagram-panel");
 const expandButton = byId("btn-expand");
+let lastTopologyClick = null;
+
+diagramPanel.addEventListener("click", event => {
+  const equipment = event.target.closest(".equipment-node[data-node-id]");
+  if (!equipment) {
+    lastTopologyClick = null;
+    return;
+  }
+  const nodeId = equipment.dataset.nodeId;
+  const now = Date.now();
+  const isDoubleClick = event.detail >= 2
+    || lastTopologyClick?.nodeId === nodeId && now - lastTopologyClick.time < 450;
+  lastTopologyClick = isDoubleClick ? null : { nodeId, time: now };
+  if (isDoubleClick) openDeviceDetail();
+});
 
 function syncExpandControl() {
   const expanded = document.fullscreenElement === diagramPanel || diagramPanel.classList.contains("expanded");
@@ -2122,7 +2591,7 @@ els.excelImportApply.addEventListener("click", applySelectedExcel);
 byId("btn-open-device-detail").addEventListener("click", openDeviceDetail);
 byId("btn-open-port-result").addEventListener("click", () => {
   const focus = getPortSearchFocus();
-  if (!focus?.node || !focus.port) return;
+  if (!focus?.node || !focus.portKey) return;
   selectedNodeId = focus.node.external_id;
   render();
   openDeviceDetail();
@@ -2159,7 +2628,18 @@ els.devicePortCreateForm.addEventListener("submit", addCustomPort);
 els.manualLinkForm.addEventListener("submit", proposeRouteChange);
 byId("btn-apply-route-simulation").addEventListener("click", applyPendingRouteSimulation);
 byId("btn-cancel-route-simulation").addEventListener("click", cancelPendingRouteSimulation);
-els.manualLinkTargetNode.addEventListener("change", loadTargetPortOptions);
+els.manualLinkSourceSearch.addEventListener("input", () => filterManualLinkOptions(els.manualLinkSourceSearch, els.manualLinkSourcePort));
+els.manualLinkTargetSearch.addEventListener("input", () => filterManualLinkOptions(els.manualLinkTargetSearch, els.manualLinkTargetNode));
+els.manualLinkTargetPortSearch.addEventListener("input", () => filterManualLinkOptions(els.manualLinkTargetPortSearch, els.manualLinkTargetPort));
+els.manualLinkReplaceSearch.addEventListener("input", () => filterManualLinkOptions(els.manualLinkReplaceSearch, els.manualLinkReplaceEdge));
+bindLinkCombo(els.manualLinkSourceSearch, els.manualLinkSourcePort);
+bindLinkCombo(els.manualLinkTargetSearch, els.manualLinkTargetNode);
+bindLinkCombo(els.manualLinkTargetPortSearch, els.manualLinkTargetPort);
+bindLinkCombo(els.manualLinkReplaceSearch, els.manualLinkReplaceEdge);
+els.manualLinkTargetNode.addEventListener("change", () => {
+  els.manualLinkTargetPortSearch.value = "";
+  loadTargetPortOptions();
+});
 byId("btn-close-device-detail").addEventListener("click", () => {
   els.deviceModal.classList.add("hidden");
   setDeviceExpanded(false);
@@ -2230,6 +2710,20 @@ document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
     event.preventDefault();
     els.search.focus();
+  }
+  if (event.altKey && routeTrail.length >= 2) {
+    const target = document.activeElement;
+    const isTextInput = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+    if (!isTextInput) {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        restoreRouteHistory(routeTrailIndex - 1);
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        restoreRouteHistory(routeTrailIndex + 1);
+      }
+    }
   }
   if (event.key === "Escape") {
     if (!els.deviceModal.classList.contains("hidden")) {
