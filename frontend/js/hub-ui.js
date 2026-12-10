@@ -15,6 +15,7 @@ import {
   fetchFeeders,
   fetchImports,
   fetchPorts,
+  fetchPortHistory,
   fetchNodes,
   fetchProjects,
   fetchSimulations,
@@ -24,11 +25,12 @@ import {
   updateNode,
   updateNodePanelProfile,
   updateProject,
-} from "./hub-api.js?v=20261210-v3-7";
+} from "./hub-api.js?v=20261210-v3-8";
+import { confirmAction } from "./app-dialog.js?v=1";
 import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261225";
 import { renderGraph } from "./hub-render.js?v=20261225";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
-import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261210-v3-8";
+import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261210-v3-11";
 import { createDevicePanelProfileEditor } from "./device-panel-profile.js?v=20261210-v3-1";
 
 const byId = id => document.getElementById(id);
@@ -100,8 +102,10 @@ const els = {
   devicePortList: byId("device-port-list"),
   devicePortCount: byId("device-port-count"),
   devicePortSearch: byId("device-port-search"),
+  devicePortStateFilter: byId("device-port-state-filter"),
   devicePortBulkForm: byId("device-port-bulk-form"),
   devicePortBulkBuffer: byId("device-port-bulk-buffer"),
+  devicePortBulkHilo: byId("device-port-bulk-hilo"),
   devicePortCreateForm: byId("device-port-create-form"),
   deviceBufferModeWrap: byId("device-buffer-mode-wrap"),
   deviceBufferMode: byId("device-buffer-mode"),
@@ -143,6 +147,7 @@ let currentProjectId = localStorage.getItem("noc-project-id") || PROJECT_ID;
 let projects = [];
 let devicePorts = [];
 let deviceZoom = 1;
+let sharedPortHandled = false;
 let pendingRouteSimulation = null;
 let activePortSearchKey = null;
 let routeTrail = [];
@@ -350,6 +355,26 @@ function comRefKey(value) {
   return match ? { com: match[1], port: match[2], key: `${match[1]}:${match[2]}` } : null;
 }
 
+function odfCoordinates(portKey, node) {
+  const physical = String(portKey || "").match(/^odf-b(\d+)-h(\d+)$/i);
+  if (physical) {
+    const rowIndex = (node.meta?.row_buffers || []).indexOf(Number(physical[1]));
+    return {
+      buffer: Number(physical[1]),
+      hilo: Number(physical[2]),
+      rowIndex: rowIndex >= 0 ? rowIndex : Number(physical[1]) - 1,
+      columnIndex: Number(physical[2]) - 1,
+    };
+  }
+  const legacy = String(portKey || "").match(/^odf-r(\d+)-c(\d+)$/i);
+  return legacy ? {
+    buffer: Number(legacy[1]),
+    hilo: Number(legacy[2]),
+    rowIndex: Number(legacy[1]) - 1,
+    columnIndex: Number(legacy[2]) - 1,
+  } : null;
+}
+
 function resolvePortFocus(graph, request) {
   const { olt, slot, pon } = request;
   if (olt && slot && pon) {
@@ -422,22 +447,40 @@ function resolvePortFocus(graph, request) {
     return { node, port: null };
   }
 
-  const { odf, buffer, hilo } = request;
-  if (odf && (buffer || hilo)) {
-    const needle = normalizeText(odf);
-    const nodes = graph.nodes.filter(node => node.layer === "ODF" && normalizeText(node.external_id).includes(needle));
-    if (nodes.length !== 1) return { node: null };
+  const { odf, odfFeeder, buffer, hilo } = request;
+  if ((odf || odfFeeder) && (buffer || hilo)) {
+    const nodes = graph.nodes.filter(node => {
+      if (node.layer !== "ODF") return false;
+      if (odf && !/^ODF\s*\d+$/i.test(node.external_id)
+        ? normalizeText(node.external_id) !== normalizeText(odf)
+        : odf && String(node.external_id).match(/\d+$/)?.[0] !== String(odf).match(/\d+/)?.[0]) {
+        return false;
+      }
+      return !odfFeeder || (node.feeders || []).some(value => normalizeText(value) === normalizeText(odfFeeder));
+    });
+    if (nodes.length !== 1) return { node: null, reason: nodes.length ? "ambiguous" : "not-found" };
     const node = nodes[0];
-    const overrides = node.meta?.port_overrides || {};
-    if (buffer) {
-      const override = Object.entries(overrides).find(([key, value]) => (
-        key.startsWith("odf-") && normalizeText(String(value?.buffer)) === normalizeText(buffer)
-      ));
-      if (override) return { node, portKey: override[0], label: `Buffer ${buffer}` };
+    const colorNumber = value => {
+      const numeric = String(value).match(/^\d+$/)?.[0];
+      if (numeric) return Number(numeric);
+      const aliases = { MORADO: "MORA", AQUA: "AGUA" };
+      const normalized = aliases[String(value).toUpperCase()] || String(value).toUpperCase();
+      return BUFFER_COLOR_SEQUENCE.findIndex(color => color.value === normalized) + 1 || null;
+    };
+    const bufferNumber = buffer ? colorNumber(buffer) : null;
+    const hiloNumber = hilo ? colorNumber(hilo) : null;
+    if ((buffer && !(bufferNumber >= 1 && bufferNumber <= 12))
+      || (hilo && !(hiloNumber >= 1 && hiloNumber <= 12))) {
+      return { node, reason: "invalid-position", label: `Buffer ${buffer || "—"} · Hilo ${hilo || "—"}` };
     }
-    if (hilo) {
-      const row = String(hilo).match(/[0-9]+/)?.[0];
-      if (row) return { node, portKey: `odf-r${row}-c1`, label: `Hilo ${hilo}` };
+    if (bufferNumber && hiloNumber) {
+      const portKey = `odf-b${bufferNumber}-h${hiloNumber}`;
+      const color = number => BUFFER_COLOR_SEQUENCE[number - 1]?.label || String(number);
+      return {
+        node,
+        portKey,
+        label: `B${bufferNumber} ${color(bufferNumber)} · H${hiloNumber} ${color(hiloNumber)}`,
+      };
     }
     return { node, label: buffer ? `Buffer ${buffer}` : `Hilo ${hilo}` };
   }
@@ -464,12 +507,20 @@ function getPortSearchFocus() {
     chasis: route.chasis || parsed.chasis,
     chasisSlot: route.chasisSlot || parsed.chasisSlot,
     odf: route.odf || parsed.odf,
+    odfFeeder: route.odfFeeder || parsed.odfFeeder,
     buffer: route.buffer || parsed.buffer,
     hilo: route.hilo || parsed.hilo,
   };
   const key = Object.values(request).join("|");
+  const isExactPortRequest = Boolean(
+    (request.olt && request.slot && request.pon)
+    || (request.edfa && request.com)
+    || (request.chasis && request.chasisSlot)
+    || ((request.odf || request.odfFeeder) && request.buffer && request.hilo)
+  );
+  if (!isExactPortRequest) return null;
   const focus = resolvePortFocus(sourceGraph, request);
-  return focus ? { key, request, ...focus } : null;
+  return { key, request, ...(focus || { node: null, reason: "not-found" }) };
 }
 
 function focusedPortForNode(node) {
@@ -483,9 +534,21 @@ function portSlug(value) {
 }
 
 function updatePortSearchResult(focus) {
-  const visible = Boolean(focus?.request && focus.node);
+  const visible = Boolean(focus?.request);
   els.portSearchResult.classList.toggle("hidden", !visible);
   if (!visible) return;
+  if (!focus.node) {
+    els.portSearchResultText.textContent = focus.reason === "ambiguous"
+      ? "La búsqueda coincide con varios equipos. Añade el nombre del ODF o un feeder más específico."
+      : "No se encontró un puerto con esos datos. Comprueba el equipo, buffer e hilo indicados.";
+    byId("btn-open-port-result").classList.add("hidden");
+    return;
+  }
+  if (focus.reason === "invalid-position") {
+    els.portSearchResultText.textContent = `${focus.node.external_id}: ${focus.label} no corresponde a una posición de buffer/hilo válida (1–12).`;
+    byId("btn-open-port-result").classList.add("hidden");
+    return;
+  }
   if (!focus.portKey) {
     els.portSearchResultText.textContent =
       `Se encontró ${focus.node.external_id} (${focus.node.layer}) · ${focus.label ?? ""}, pero no se identificó un puerto único.`;
@@ -537,6 +600,79 @@ function renderRouteReview(active) {
     block: "nearest",
     inline: "nearest",
   });
+}
+
+function exportRouteSvg() {
+  const graph = hasActiveFilters(filters()) && visibleGraph ? visibleGraph : sourceGraph;
+  if (!graph?.nodes.length) {
+    toast("No hay una ruta disponible para exportar.");
+    return;
+  }
+  const currentNode = selectedNodeId ? sourceGraph.byExternal.get(selectedNodeId) : null;
+  const traversalIds = frontRouteTraversal.nodeIds;
+  const downstreamIds = currentNode
+    ? [...traceDownstream(currentNode.external_id, sourceGraph)]
+    : [];
+  const nodeIds = [...new Set([
+    ...traversalIds,
+    ...(traversalIds.length ? downstreamIds : []),
+  ])];
+  if (!nodeIds.length) nodeIds.push(...graph.nodes.map(node => node.external_id));
+  const layerOrder = new Map([["OLT", 0], ["EDFA", 1], ["CHASIS", 2], ["ODF", 3]]);
+  const routeNodes = nodeIds
+    .map(id => sourceGraph.byExternal.get(id))
+    .filter(Boolean)
+    .sort((a, b) => (layerOrder.get(a.layer) ?? 4) - (layerOrder.get(b.layer) ?? 4)
+      || a.external_id.localeCompare(b.external_id, undefined, { numeric: true, sensitivity: "base" }));
+  const routeNodeIds = new Set(routeNodes.map(node => node.external_id));
+  const routeEdges = graph.edges.filter(edge => routeNodeIds.has(edge.from) && routeNodeIds.has(edge.to));
+  const width = 1120;
+  const equipmentTop = 90;
+  const equipmentHeight = 68;
+  const edgeTop = equipmentTop + routeNodes.length * 82 + 24;
+  const height = edgeTop + routeEdges.length * 34 + 70;
+  const namespace = "http://www.w3.org/2000/svg";
+  const svg = document.createElementNS(namespace, "svg");
+  svg.setAttribute("xmlns", namespace);
+  svg.setAttribute("viewBox", `0 0 ${width} ${height}`);
+  svg.setAttribute("width", String(width));
+  svg.setAttribute("height", String(height));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", "Exportación de ruta FTTH");
+  const add = (tag, attributes, text) => {
+    const element = document.createElementNS(namespace, tag);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    if (text) element.textContent = text;
+    svg.appendChild(element);
+    return element;
+  };
+  add("rect", { width, height, fill: "#071522", rx: 18 });
+  add("text", { x: 34, y: 42, fill: "#e5f1f5", "font-size": 24, "font-family": "Arial, sans-serif", "font-weight": 700 }, "FTTH NOC · Trazado de puerto");
+  const exactPort = routeSelectedPort?.nodeId === currentNode?.id
+    ? routeSelectedPort.label || routeSelectedPort.portKey
+    : null;
+  add("text", { x: 36, y: 67, fill: "#90a9b5", "font-size": 13, "font-family": "Arial, sans-serif" },
+    `${currentNode?.external_id || "Ruta visible"}${exactPort ? ` · ${exactPort}` : ""} · ${new Date().toLocaleString("es")}`);
+  routeNodes.forEach((node, index) => {
+    const y = equipmentTop + index * 82;
+    add("rect", { x: 32, y, width: width - 64, height: equipmentHeight, fill: "#10283b", stroke: "#31566a", rx: 9 });
+    add("text", { x: 54, y: y + 28, fill: "#62d1e4", "font-size": 12, "font-family": "Arial, sans-serif", "font-weight": 700 }, `${String(index + 1).padStart(2, "0")} · ${node.layer}`);
+    add("text", { x: 54, y: y + 51, fill: "#eef7fa", "font-size": 16, "font-family": "Arial, sans-serif", "font-weight": 700 }, node.external_id);
+    const details = [node.label !== node.external_id ? node.label : "", ...(node.feeders || [])].filter(Boolean).join(" · ");
+    if (details) add("text", { x: 330, y: y + 40, fill: "#b1c6d0", "font-size": 13, "font-family": "Arial, sans-serif" }, details.slice(0, 110));
+  });
+  add("text", { x: 36, y: edgeTop - 8, fill: "#62d1e4", "font-size": 15, "font-family": "Arial, sans-serif", "font-weight": 700 }, `Conexiones registradas (${routeEdges.length})`);
+  routeEdges.forEach((edge, index) => {
+    const label = `${edge.from} · ${edge.from_port_label || edge.from_port_key || "puerto"} → ${edge.to} · ${edge.to_port_label || edge.to_port_key || "puerto"}${edge.is_manual ? " · manual" : ""}`;
+    add("text", { x: 44, y: edgeTop + 22 + index * 34, fill: "#c5d6de", "font-size": 12, "font-family": "Arial, sans-serif" }, label.slice(0, 165));
+  });
+  const blob = new Blob([new XMLSerializer().serializeToString(svg)], { type: "image/svg+xml;charset=utf-8" });
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = `${(currentNode?.external_id || "ruta-ftth").replace(/[^a-z0-9_-]+/gi, "-")}-ruta.svg`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href), 1000);
+  toast("Ruta exportada como imagen SVG.");
 }
 
 function updateSummary(graph) {
@@ -644,14 +780,24 @@ function frontPortMatchesEdge(node, edge, portKey, label) {
 
   if (edge.to !== node.external_id) return false;
   if (edge.to_port_key === portKey) return true;
+  if (node.layer === "EDFA") {
+    const input = (node.meta?.olts || []).find(item => (
+      `pon-in-${portSlug(item.olt)}-${portSlug(item.slot)}-${portSlug(item.pon)}` === portKey
+    ));
+    const reference = edge.label.match(/\bSLOT\s*(\d+).*?\bPON\s*(\d+)/i);
+    return Boolean(input && reference
+      && input.olt === edge.from
+      && String(input.slot) === reference[1]
+      && String(input.pon) === reference[2]);
+  }
   if (node.layer === "CHASIS") {
     const com = label.match(/\bCOM\s*\d+\s*:\s*\d+\b/i)?.[0];
     return Boolean(com && edge.label.replace(/\s+/g, "").toLowerCase() === com.replace(/\s+/g, "").toLowerCase());
   }
   if (node.layer === "ODF") {
-    const port = portKey.match(/^odf-r(\d+)-c(\d+)$/);
+    const port = odfCoordinates(portKey, node);
     const cell = port
-      ? String(node.meta?.rows?.[Number(port[1]) - 1]?.[Number(port[2]) - 1] || "")
+      ? String(node.meta?.rows?.[port.rowIndex]?.[port.columnIndex] || "")
       : label;
     const source = cell.match(/\bCHASIS\s*(\d+).*?\b(S\d+:\d+)/i);
     if (!source) return false;
@@ -704,10 +850,11 @@ function targetPortForEdge(edge, targetNode) {
       && String(item.pon) === pon[2]
     ));
     if (matches.length !== 1) return null;
+    const input = matches[0];
     return {
       nodeId: targetNode.id,
-      portKey: `pon-in-${pon[1]}-${pon[2]}`,
-      label: `${source?.external_id || edge.from} · entrada PON · slot ${pon[1]} · PON ${pon[2]}`,
+      portKey: `pon-in-${portSlug(input.olt)}-${portSlug(input.slot)}-${portSlug(input.pon)}`,
+      label: `${source?.external_id || edge.from} · entrada PON · slot ${input.slot} · PON ${input.pon}${input.segmentado ? " · segmentado" : ""}`,
     };
   }
 
@@ -745,9 +892,10 @@ function targetPortForEdge(edge, targetNode) {
         const cell = String(value);
         const chassis = cell.match(/\bCHASIS\s*(\d+).*?\b(S\d+:\d+)/i);
         if (!chassis || chassis[1] !== splitter || chassis[2].toLowerCase() !== reference.toLowerCase()) return [];
+        const buffer = targetNode.meta?.row_buffers?.[rowIndex] || rowIndex + 1;
         return [{
-          portKey: `odf-r${rowIndex + 1}-c${columnIndex + 1}`,
-          label: `Fila ${rowIndex + 1} · puerto ${columnIndex + 1} · ${cell}`,
+          portKey: `odf-b${buffer}-h${columnIndex + 1}`,
+          label: `Buffer ${buffer} · Hilo ${columnIndex + 1} · ${cell}`,
         }];
       }),
     );
@@ -765,17 +913,25 @@ function edgePortLabel(node, edge, endpoint) {
   if (key) {
     const customPort = (node.meta?.custom_ports || []).find(port => port.port_key === key);
     if (customPort) return node.meta?.port_overrides?.[key]?.alias || customPort.label;
+    if (node.layer === "EDFA") {
+      const input = (node.meta?.olts || []).find(item => (
+        `pon-in-${portSlug(item.olt)}-${portSlug(item.slot)}-${portSlug(item.pon)}` === key
+      ));
+      if (input) {
+        return `Entrada PON · ${input.olt} · slot ${input.slot} · PON ${input.pon}${input.segmentado ? " · segmentado" : ""}`;
+      }
+    }
     if (node.layer === "CHASIS") {
       const index = Number(key.match(/^(?:in|ou)-(\d+)$/i)?.[1]) - 1;
       const values = key.startsWith("in-") ? node.meta?.inputs : node.meta?.outputs;
       if (index >= 0 && values?.[index]) return values[index];
     }
     if (node.layer === "ODF") {
-      const port = key.match(/^odf-r(\d+)-c(\d+)$/);
+      const port = odfCoordinates(key, node);
       if (port) {
-        const row = node.meta?.rows?.[Number(port[1]) - 1];
-        const value = row?.[Number(port[2]) - 1];
-        if (value) return `Fila ${port[1]} · puerto ${port[2]} · ${value}`;
+        const row = node.meta?.rows?.[port.rowIndex];
+        const value = row?.[port.columnIndex];
+        if (value) return `Buffer ${port.buffer} · Hilo ${port.hilo} · ${value}`;
       }
     }
     return key;
@@ -1437,7 +1593,7 @@ function renderOdfFiberGuide(node) {
   if (!visible) return;
   const axes = document.createElement("p");
   axes.className = "odf-fiber-axes";
-  axes.textContent = "BUFFER · eje vertical / columnas  →  HILO · eje horizontal / filas";
+  axes.textContent = "BUFFER · columnas verticales B1–B12 / HILO · filas horizontales H1–H12";
   const colors = document.createElement("div");
   colors.className = "odf-fiber-colors";
   for (const fiber of BUFFER_COLOR_SEQUENCE) {
@@ -1627,16 +1783,68 @@ document.addEventListener("mousedown", event => {
 
 function filteredDevicePorts(ports) {
   const query = els.devicePortSearch.value.trim().toLocaleLowerCase();
+  const state = els.devicePortStateFilter.value;
   return ports.filter(port => [
-    port.label, port.alias, port.status, port.notes, port.buffer, port.source,
-  ].join(" ").toLocaleLowerCase().includes(query));
+    port.label, port.alias, port.status, port.state, port.notes, port.buffer, port.hilo, port.source,
+  ].join(" ").toLocaleLowerCase().includes(query)
+    && (!state || (port.state || "unknown") === state));
+}
+
+async function copyPortText(text, description) {
+  try {
+    if (!navigator.clipboard?.writeText) throw new Error("el navegador no permite acceso al portapapeles");
+    await navigator.clipboard.writeText(text);
+    toast(`${description} copiado al portapapeles`);
+  } catch (error) {
+    console.error(error);
+    toast(`No se pudo copiar: ${error.message}`, 5000);
+  }
+}
+
+function portShareUrl(node, port) {
+  const url = new URL(window.location.href);
+  url.searchParams.set("project", currentProjectId);
+  url.searchParams.set("node", node.external_id);
+  url.searchParams.set("port", port.port_key);
+  return url.toString();
+}
+
+async function loadPortHistory(target, node, port) {
+  target.textContent = "Cargando historial...";
+  try {
+    const entries = await fetchPortHistory(currentProjectId, node.id, port.port_key);
+    if (!entries.length) {
+      target.textContent = "Este puerto todavía no tiene cambios registrados.";
+    } else {
+      const list = document.createElement("ol");
+      list.className = "port-history-list";
+      for (const entry of entries) {
+        const item = document.createElement("li");
+        const heading = document.createElement("strong");
+        heading.textContent = `${entry.actor || "Operador no identificado"} · ${new Date(entry.changed_at).toLocaleString("es")}`;
+        const change = document.createElement("pre");
+        change.textContent = `Antes: ${JSON.stringify(entry.before || {}, null, 2)}\nDespués: ${JSON.stringify(entry.after || {}, null, 2)}`;
+        item.append(heading, change);
+        list.appendChild(item);
+      }
+      target.replaceChildren(list);
+    }
+    target.dataset.loaded = "true";
+  } catch (error) {
+    console.error(error);
+    target.textContent = `No se pudo cargar el historial: ${error.message}`;
+  }
 }
 
 function renderDevicePorts(ports, node) {
   const visible = filteredDevicePorts(ports);
   const focusedPort = focusedPortForNode(node);
   els.devicePortCount.textContent = `${visible.length}/${ports.length} puertos`;
-  els.devicePortBulkBuffer.classList.toggle("hidden", node.layer !== "ODF");
+  const supportsManualOdfPosition = node.layer === "ODF"
+    && visible.length > 0
+    && visible.every(port => !Number.isInteger(port.buffer));
+  els.devicePortBulkBuffer.classList.toggle("hidden", !supportsManualOdfPosition);
+  els.devicePortBulkHilo.classList.toggle("hidden", !supportsManualOdfPosition);
   els.devicePortBulkForm.querySelector('button[type="submit"]').textContent =
     `Aplicar a ${visible.length} visibles`;
   if (!visible.length) {
@@ -1663,7 +1871,7 @@ function renderDevicePorts(ports, node) {
     const name = document.createElement("strong");
     name.textContent = port.alias || port.label;
     const source = document.createElement("small");
-    source.textContent = `${port.is_custom ? "Puerto manual" : "Origen: Excel"}${port.source ? ` · ${node.meta?.origin?.sheet || "hoja"}!${port.source}` : ""}`;
+    source.textContent = `${port.is_custom ? "Puerto manual" : "Origen: Excel"}${port.source ? ` · ${node.meta?.origin?.sheet || "hoja"}!${port.source}` : ""}${port.state ? ` · Estado fuente: ${port.state}` : ""}`;
     heading.append(name, source);
     if (portIsFocused || portIsOnRoute) {
       const badge = document.createElement("span");
@@ -1680,8 +1888,13 @@ function renderDevicePorts(ports, node) {
     status.name = "status";
     for (const [value, label] of [
       ["unknown", "No verificado"],
+      ["free", "Libre"],
+      ["occupied", "Ocupado"],
+      ["damaged", "Dañado"],
       ["in_service", "En servicio"],
       ["reserved", "Reservado"],
+      ["segmented", "Segmentado"],
+      ["dark", "Oscuro"],
       ["out_of_service", "Fuera de servicio"],
     ]) {
       const option = document.createElement("option");
@@ -1701,25 +1914,30 @@ function renderDevicePorts(ports, node) {
     aliasLabel.appendChild(alias);
     fields.append(statusLabel, aliasLabel);
 
-    if (node.layer === "ODF") {
-      const bufferLabel = document.createElement("label");
-      bufferLabel.textContent = "Color del buffer";
-      const buffer = document.createElement("select");
-      buffer.name = "buffer";
-      const bufferOptions = [
-        ["", "Sin asignar"],
-        ...BUFFER_COLOR_SEQUENCE.map(fiber => [fiber.value, `${fiber.number} · ${fiber.label}`]),
-      ];
-      if (port.buffer === "VIOLETA") bufferOptions.push(["VIOLETA", "Violeta · legado"]);
-      for (const [value, label] of bufferOptions) {
-        const option = document.createElement("option");
-        option.value = value;
-        option.textContent = label;
-        buffer.appendChild(option);
+    if (node.layer === "ODF" && !Number.isInteger(port.buffer)) {
+      for (const [name, title, current] of [
+        ["buffer", "Color del buffer", port.buffer],
+        ["hilo", "Color del hilo", port.hilo],
+      ]) {
+        const colorLabel = document.createElement("label");
+        colorLabel.textContent = title;
+        const color = document.createElement("select");
+        color.name = name;
+        const options = [
+          ["", "Sin asignar"],
+          ...BUFFER_COLOR_SEQUENCE.map(fiber => [fiber.value, `${fiber.number} · ${fiber.label}`]),
+        ];
+        if (current === "VIOLETA") options.push(["VIOLETA", "Violeta · legado"]);
+        for (const [value, label] of options) {
+          const option = document.createElement("option");
+          option.value = value;
+          option.textContent = label;
+          color.appendChild(option);
+        }
+        color.value = current || "";
+        colorLabel.appendChild(color);
+        fields.appendChild(colorLabel);
       }
-      buffer.value = port.buffer || "";
-      bufferLabel.appendChild(buffer);
-      fields.appendChild(bufferLabel);
     }
 
     const notesLabel = document.createElement("label");
@@ -1739,6 +1957,31 @@ function renderDevicePorts(ports, node) {
     save.className = "button button-secondary";
     save.textContent = "Guardar puerto";
     actions.appendChild(save);
+    const copyLocation = document.createElement("button");
+    copyLocation.type = "button";
+    copyLocation.textContent = "Copiar ubicación";
+    copyLocation.addEventListener("click", () => copyPortText(
+      port.location || `${node.external_id} · ${port.label}`,
+      "Ubicación",
+    ));
+    const share = document.createElement("button");
+    share.type = "button";
+    share.textContent = "Copiar enlace";
+    share.addEventListener("click", () => copyPortText(portShareUrl(node, port), "Enlace"));
+    actions.append(copyLocation, share);
+    const historyDetails = document.createElement("details");
+    historyDetails.className = "device-port-history";
+    const historySummary = document.createElement("summary");
+    historySummary.textContent = "Historial de cambios";
+    const historyContent = document.createElement("div");
+    historyContent.className = "device-port-history-content";
+    historyDetails.append(historySummary, historyContent);
+    historyDetails.addEventListener("toggle", () => {
+      if (historyDetails.open && historyContent.dataset.loaded !== "true") {
+        loadPortHistory(historyContent, node, port);
+      }
+    });
+    actions.appendChild(historyDetails);
     if (port.is_custom) {
       const remove = document.createElement("button");
       remove.type = "button";
@@ -1903,6 +2146,15 @@ async function openDeviceDetail() {
   }
   try {
     devicePorts = await fetchPorts(currentProjectId, node.id);
+    if (routeSelectedPort?.nodeId === node.id) {
+      const selectedRoutePort = devicePorts.find(port => port.port_key === routeSelectedPort.portKey);
+      if (selectedRoutePort) {
+        routeSelectedPort.label = selectedRoutePort.alias || selectedRoutePort.label;
+      } else {
+        routeSelectedPort = null;
+        toast("El puerto del enlace compartido ya no existe en el inventario.", 5000);
+      }
+    }
     renderDevicePorts(devicePorts, node);
     els.devicePortList.querySelector(".port-search-match")?.scrollIntoView({ block: "nearest" });
     populateManualLinkForm(node, devicePorts);
@@ -1951,6 +2203,7 @@ async function savePortConfiguration(event) {
       alias: values.alias,
       notes: values.notes,
       buffer: values.buffer || null,
+      hilo: values.hilo || null,
     });
     node.meta = {
       ...node.meta,
@@ -1961,6 +2214,7 @@ async function savePortConfiguration(event) {
           alias: saved.alias,
           notes: saved.notes,
           buffer: saved.buffer,
+          hilo: saved.hilo,
         },
       },
     };
@@ -1984,8 +2238,11 @@ async function applyBulkPortConfiguration(event) {
   const visiblePorts = filteredDevicePorts(devicePorts);
   const aliasPrefix = String(values.alias_prefix || "").trim();
   const status = values.status || null;
-  const buffer = node.layer === "ODF" ? values.buffer || null : null;
-  if (!status && !buffer && !aliasPrefix) {
+  const manualOdfPositions = node.layer === "ODF" && visiblePorts.length > 0
+    && visiblePorts.every(port => !Number.isInteger(port.buffer));
+  const buffer = manualOdfPositions ? values.buffer || null : null;
+  const hilo = manualOdfPositions ? values.hilo || null : null;
+  if (!status && !buffer && !hilo && !aliasPrefix) {
     toast("Selecciona al menos un cambio para aplicar a los puertos visibles.");
     return;
   }
@@ -2002,6 +2259,7 @@ async function applyBulkPortConfiguration(event) {
       status,
       alias_prefix: aliasPrefix || null,
       buffer,
+      hilo,
     });
     const selected = node.external_id;
     if (await loadData()) {
@@ -2039,7 +2297,11 @@ async function addCustomPort(event) {
 
 async function removeCustomPort(portKey) {
   const node = sourceGraph?.byExternal.get(selectedNodeId);
-  if (!node || !window.confirm("¿Eliminar este puerto manual?")) return;
+  if (!node || !await confirmAction(
+    "Eliminar puerto manual",
+    "Se eliminará el puerto y dejará de estar disponible para nuevas conexiones.",
+    { confirmLabel: "Eliminar", danger: true },
+  )) return;
   try {
     await deletePort(currentProjectId, node.id, portKey);
     devicePorts = await fetchPorts(currentProjectId, node.id);
@@ -2137,7 +2399,11 @@ function cancelPendingRouteSimulation() {
 }
 
 async function removeManualLink(edgeId) {
-  if (!window.confirm("¿Eliminar este enlace manual?")) return;
+  if (!await confirmAction(
+    "Eliminar enlace manual",
+    "Se eliminará esta relación del trazado y ya no aparecerá en las rutas.",
+    { confirmLabel: "Eliminar", danger: true },
+  )) return;
   try {
     await deleteManualEdge(currentProjectId, edgeId);
   } catch (error) {
@@ -2209,22 +2475,24 @@ function renderImportHistory() {
     }
 
     const unresolved = batch.unresolved_references || [];
+    const issues = batch.quality_report?.issues || unresolved;
     const quality = document.createElement("p");
-    quality.className = `import-quality${unresolved.length ? " warning" : ""}`;
-    quality.textContent = unresolved.length
-      ? `${unresolved.length} referencias sin resolver`
-      : "Calidad: todas las referencias fueron resueltas.";
+    quality.className = `import-quality${issues.length ? " warning" : ""}`;
+    quality.textContent = issues.length
+      ? `${issues.length} hallazgos de calidad · ${unresolved.length} referencias sin resolver`
+      : "Calidad: sin hallazgos detectados.";
     article.append(heading, details, quality);
-    if (unresolved.length) {
+    if (issues.length) {
       const referenceList = document.createElement("ul");
       referenceList.className = "import-reference-list";
-      for (const reference of unresolved) {
+      for (const reference of issues) {
         const item = document.createElement("li");
         item.textContent = [
           reference.sheet || "Hoja desconocida",
           reference.cell ? `${reference.cell} · fila ${reference.row}` : reference.row ? `fila ${reference.row}` : "",
           reference.equipment || "",
           reference.reference ? `→ ${reference.reference}` : "",
+          reference.message || "",
         ].filter(Boolean).join(" · ");
         referenceList.appendChild(item);
       }
@@ -2245,8 +2513,9 @@ function renderExcelImportAnalysis(analysis) {
     ["Equipos en el libro", analysis.equipment_total],
     ["Nuevos", analysis.new_equipment],
     ["Se actualizarán", analysis.updated_equipment],
-    ["Se quitarán", analysis.removed_equipment ?? 0],
+    ["Ausentes del Excel (se conservarán)", analysis.retained_stale_equipment ?? analysis.removed_equipment ?? 0],
     ["Referencias sin resolver", analysis.unresolved_references?.length ?? 0],
+    ["Hallazgos de calidad", analysis.quality_report?.issues?.length ?? 0],
     ["Feeders", counts.feeders ?? 0],
     ["OLT · EDFA · Chasis · ODF", `${counts.olts ?? 0} · ${counts.edfas ?? 0} · ${counts.chasis ?? 0} · ${counts.odfs ?? 0}`],
   ]) {
@@ -2263,22 +2532,23 @@ function renderExcelImportAnalysis(analysis) {
   fingerprint.textContent = `SHA-256: ${analysis.source_sha256}`;
   const synchronization = document.createElement("p");
   synchronization.className = "excel-import-warning";
-  synchronization.textContent = "Al aplicar, los equipos importados que ya no estén en el libro se quitarán; las ediciones técnicas, puertos y enlaces manuales se conservan.";
+  synchronization.textContent = "La vista previa no modifica el inventario. Al aplicar, los equipos ausentes quedan marcados como obsoletos para no perder conexiones, perfiles ni puertos manuales.";
   els.excelImportAnalysis.append(summary, fingerprint, synchronization);
 
-  const unresolved = analysis.unresolved_references || [];
-  if (unresolved.length) {
+  const issues = analysis.quality_report?.issues || analysis.unresolved_references || [];
+  if (issues.length) {
     const warning = document.createElement("p");
     warning.className = "excel-import-warning";
-    warning.textContent = `${unresolved.length} referencias no pudieron resolverse; revisa estas celdas antes de aplicar:`;
+    warning.textContent = `${issues.length} hallazgos detectados. Revisa las referencias y celdas; no se corregirán silenciosamente:`;
     const list = document.createElement("ul");
-    for (const reference of unresolved.slice(0, 12)) {
+    for (const reference of issues.slice(0, 30)) {
       const item = document.createElement("li");
       item.textContent = [
         reference.sheet || "Hoja",
         reference.cell || (reference.row ? `fila ${reference.row}` : ""),
         reference.equipment || "",
         reference.reference ? `→ ${reference.reference}` : "",
+        reference.message || "",
       ].filter(Boolean).join(" · ");
       list.appendChild(item);
     }
@@ -2416,6 +2686,8 @@ async function toggleDiagramExpand() {
 async function loadData() {
   setApiStatus(false, "Conectando al hub...");
   try {
+    const sharedUrl = new URLSearchParams(window.location.search);
+    if (!sharedPortHandled && sharedUrl.has("project")) currentProjectId = sharedUrl.get("project");
     projects = await fetchProjects();
     if (!projects.length) throw new Error("No hay perfiles NOC configurados");
     if (!projects.some(project => project.id === currentProjectId)) {
@@ -2434,6 +2706,29 @@ async function loadData() {
     importHistory = imports;
     routeSimulations = simulations;
     sourceGraph = buildGraph(nodes, edges, feeders);
+    let openSharedPort = false;
+    let sharedLinkInvalid = false;
+    if (!sharedPortHandled) {
+      const sharedNode = sourceGraph.byExternal.get(sharedUrl.get("node"));
+      const sharedPortKey = sharedUrl.get("port");
+      if (sharedNode && sharedPortKey) {
+        selectedNodeId = sharedNode.external_id;
+        routeSelectedPort = { nodeId: sharedNode.id, portKey: sharedPortKey, label: sharedPortKey };
+        const upstream = traceUpstream(sharedNode.external_id, sourceGraph);
+        const pathEdges = upstream.slice(1).map((id, index) => sourceGraph.edges.find(edge => (
+          edge.from === upstream[index] && edge.to === id
+        ))?.id).filter(Boolean);
+        frontRouteTraversal = {
+          nodeIds: upstream,
+          edgeIds: pathEdges,
+          direction: "downstream",
+        };
+        openSharedPort = true;
+      } else if (sharedUrl.has("node") || sharedUrl.has("port")) {
+        sharedLinkInvalid = true;
+      }
+      sharedPortHandled = true;
+    }
     activePortSearchKey = null;
     fillFeederOptions(sourceGraph);
     updateSummary(sourceGraph);
@@ -2448,7 +2743,12 @@ async function loadData() {
       byId("last-sync").textContent = "Excel fuente · aún no hay historial de importación";
     }
     render();
-    toast(`Inventario actualizado: ${nodes.length} equipos, ${edges.length} enlaces`);
+    if (openSharedPort) await openDeviceDetail();
+    if (sharedLinkInvalid) {
+      toast("El enlace compartido no coincide con un equipo y puerto existentes en este NOC.", 5000);
+    } else if (!openSharedPort) {
+      toast(`Inventario actualizado: ${nodes.length} equipos, ${edges.length} enlaces`);
+    }
     return true;
   } catch (error) {
     console.error(error);
@@ -2499,7 +2799,11 @@ async function saveDeviceIdentity(event) {
 
 async function deleteSelectedDevice() {
   const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
-  if (!node || !window.confirm(`¿Eliminar ${node.external_id}? Esta acción no se puede deshacer.`)) return;
+  if (!node || !await confirmAction(
+    `Eliminar ${node.external_id}`,
+    "Se quitará este equipo del inventario. La API rechazará la operación si aún tiene conexiones documentadas.",
+    { confirmLabel: "Eliminar equipo", danger: true },
+  )) return;
   try {
     await deleteNode(currentProjectId, node.id);
     selectedNodeId = null;
@@ -2674,6 +2978,8 @@ els.excelImportFile.addEventListener("change", () => {
 });
 els.excelImportApply.addEventListener("click", applySelectedExcel);
 byId("btn-open-device-detail").addEventListener("click", openDeviceDetail);
+byId("btn-export-route-svg").addEventListener("click", exportRouteSvg);
+byId("btn-export-port-route-svg").addEventListener("click", exportRouteSvg);
 byId("btn-open-port-result").addEventListener("click", () => {
   const focus = getPortSearchFocus();
   if (!focus?.node || !focus.portKey) return;
@@ -2712,6 +3018,10 @@ els.devicePortSearch.addEventListener("input", () => {
   const node = sourceGraph?.byExternal.get(selectedNodeId);
   if (node) renderDevicePorts(devicePorts, node);
 });
+els.devicePortStateFilter.addEventListener("change", () => {
+  const node = sourceGraph?.byExternal.get(selectedNodeId);
+  if (node) renderDevicePorts(devicePorts, node);
+});
 els.devicePortBulkForm.addEventListener("submit", applyBulkPortConfiguration);
 els.devicePortCreateForm.addEventListener("submit", addCustomPort);
 els.manualLinkForm.addEventListener("submit", proposeRouteChange);
@@ -2735,9 +3045,22 @@ byId("btn-close-device-detail").addEventListener("click", () => {
 });
 byId("btn-noc-settings").addEventListener("click", () => {
   syncProjectSelector();
+  byId("operator-name").value = localStorage.getItem("noc-operator-name") || "";
   els.nocSettings.classList.remove("hidden");
 });
 byId("btn-close-noc-settings").addEventListener("click", () => els.nocSettings.classList.add("hidden"));
+byId("btn-field-mode").addEventListener("click", event => {
+  const active = !document.body.classList.contains("field-mode");
+  document.body.classList.toggle("field-mode", active);
+  event.currentTarget.setAttribute("aria-pressed", String(active));
+  event.currentTarget.setAttribute("aria-label", active ? "Salir del modo campo" : "Activar modo campo");
+  if (active) els.search.focus();
+});
+byId("operator-name").addEventListener("change", event => {
+  const name = event.currentTarget.value.trim();
+  if (name) localStorage.setItem("noc-operator-name", name);
+  else localStorage.removeItem("noc-operator-name");
+});
 els.nocProfileForm.addEventListener("submit", saveNocProfile);
 els.createNocForm.addEventListener("submit", createNoc);
 els.createEquipmentForm.addEventListener("submit", createEquipment);

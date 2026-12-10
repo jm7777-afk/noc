@@ -494,7 +494,9 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-pon-input-body { fill: #102e4c; stroke: #3d82c1; stroke-width: .8; }
 .front-pon-input-led { fill: #3994e6; stroke: #b6ddff; stroke-width: .6; }
 .front-pon-input-label { fill: #c6e2f8; font: 6px ui-monospace, Consolas, monospace; }
-.front-pon-input.route-port .front-pon-input-body { stroke: #f0c36b; stroke-width: 2; }
+.front-pon-input:focus-visible .front-pon-input-body, .front-pon-input.route-port .front-pon-input-body { stroke: #f0c36b; stroke-width: 2; }
+.front-segmented-badge { fill: #8a4c22; stroke: #f0ad55; stroke-width: .6; }
+.front-segmented-label { fill: #fff3dc; font: 700 5px ui-monospace, Consolas, monospace; }
 .front-pon-input-body--azul { fill: #0e3a6b; stroke: #2775d2; stroke-width: 0.8; }
 .front-slot-count { fill: #8fb9c8; font: 6px ui-monospace, Consolas, monospace; }
 .front-connector--verde .front-connector-body { fill: #0b3a2b; stroke: #2e8b57; stroke-width: 0.8; }
@@ -519,12 +521,13 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 .front-splitter-ratio { fill: #f0eafa; font: 700 22px ui-monospace, Consolas, monospace; }
 .front-signal-line { fill: none; stroke: #47c4de; stroke-width: 2; stroke-dasharray: 6 4; }
 .front-odf-panel { fill: #101b25; stroke: #48604d; stroke-width: 1; }
-.front-odf-column, .front-odf-row { fill: #90a696; font: 700 6px ui-monospace, Consolas, monospace; }
+.front-odf-header { fill: var(--fiber-color); stroke: rgba(255,255,255,.55); stroke-width: .5; }
+.front-odf-column, .front-odf-row { fill: var(--fiber-ink, #14202b); font: 700 6px ui-monospace, Consolas, monospace; }
 .front-odf-adapter { fill: #1c3b32; stroke: #527966; stroke-width: .7; }
 .front-odf-cell.mapped .front-odf-adapter { fill: #1b634b; stroke: #72b795; }
 .front-odf-cell.dark .front-odf-adapter { fill: #374047; stroke: #77828a; }
 .front-odf-cell.buffer-marked .front-odf-adapter { fill: var(--buffer-color); stroke: rgba(255,255,255,.82); stroke-width: 1.2; }
-.front-odf-cell.buffer-marked .front-odf-label { fill: #fff; font-weight: 700; }
+.front-odf-cell.buffer-marked .front-odf-label { fill: var(--buffer-ink, #fff); font-weight: 700; }
 .front-odf-label { fill: #d0e0d5; font: 5px ui-monospace, Consolas, monospace; }
 .front-profile-port-body { fill: #122a3a; stroke: #42637a; stroke-width: .8; }
 .front-profile-port-label { fill: #c8d9e5; font: 7px ui-monospace, Consolas, monospace; }
@@ -831,6 +834,15 @@ button:focus-visible, input:focus-visible, select:focus-visible {
   .route-breadcrumb { max-width: 80px; }
 }
 
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    scroll-behavior: auto !important;
+    animation-duration: .01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: .01ms !important;
+  }
+}
+
 /* FTTH visual cabling laboratory */
 .cabling-workspace { padding: 28px clamp(16px, 3vw, 42px) 36px; min-height: calc(100vh - 90px); background: #07111f; color: #e8f1fb; }
 .cabling-workspace.hidden { display: none; }
@@ -945,3 +957,47 @@ button:focus-visible, input:focus-visible, select:focus-visible {
 @media(max-width:720px){.cabling-canvas svg{min-height:460px}}
 
 .cabling-port.available { fill:#7891a8; }.cabling-port.connected { fill:#35b9e8; }.cabling-port.pending { fill:#e5a83b; }
+
+.device-port-history { flex: 1 0 100%; color: #a9bdca; font-size: 10px; }
+.device-port-history summary { cursor: pointer; }
+.device-port-history-content { max-height: 260px; overflow: auto; }
+.port-history-list { display: grid; gap: 8px; padding-left: 20px; }
+.port-history-list pre { max-width: 100%; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; color: #9fb3c1; font-size: 9px; }
+.app-action-dialog { width: min(460px, calc(100vw - 28px)); padding: 0; border: 1px solid #35516a; border-radius: 12px; background: #0c1a29; color: #e3edf3; box-shadow: 0 24px 80px rgba(0,0,0,.65); }
+.app-action-dialog::backdrop { background: rgba(2, 8, 15, .76); }
+.app-action-dialog form { display: grid; gap: 14px; padding: 22px; }
+.app-action-dialog h2 { margin: 0; font-size: 17px; }
+.app-action-dialog p { margin: 0; color: #aebdca; font-size: 12px; line-height: 1.55; }
+.app-action-dialog-fields { display: grid; gap: 11px; }
+.app-action-dialog-fields label { display: grid; gap: 5px; color: #aebdca; font-size: 11px; }
+.app-action-dialog-fields input,.app-action-dialog-fields textarea { width: 100%; min-height: 34px; padding: 8px; border: 1px solid #35516a; border-radius: 5px; background: #071522; color: #e3edf3; font: inherit; }
+.app-action-dialog-fields textarea { min-height: 90px; resize: vertical; }
+.app-action-dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.button-danger { border-color: #9c4954; background: #51242d; color: #ffe2e5; }
+.button-danger:hover { border-color: #d66b78; background: #6a2935; }
+
+body.field-mode { overflow: hidden; }
+body.field-mode .topbar { height: 56px; padding-right: 12px; padding-left: 12px; }
+body.field-mode .primary-nav,body.field-mode .noc-selector,body.field-mode #btn-noc-settings { display: none !important; }
+body.field-mode .app-main { height: calc(100vh - 56px); height: calc(100dvh - 56px); padding: 0; overflow: hidden; }
+body.field-mode .page-heading,body.field-mode .kpi-grid,body.field-mode .app-footer,body.field-mode .inspector-panel { display: none !important; }
+body.field-mode .workspace { min-height: 0; flex-direction: column; overflow-y: auto; border: 0; border-radius: 0; }
+body.field-mode .filter-panel { width: auto; min-width: 0; max-height: 45dvh; flex: 0 0 auto; padding: 12px; border: 0; border-bottom: 1px solid var(--border); }
+body.field-mode .filter-panel > :not(#search-field-label):not(.search-wrap):not(#port-search-result) { display: none !important; }
+body.field-mode .search-wrap { height: 42px; margin: 0; }
+body.field-mode .search-wrap input { min-width: 0; font-size: 15px; }
+body.field-mode .search-wrap kbd { display: none; }
+body.field-mode .port-search-result { margin-top: 8px; }
+body.field-mode .diagram-panel { min-height: 0; flex: 1 0 auto; overflow: visible; }
+body.field-mode .diagram-panel > :not(#route-review) { display: none !important; }
+body.field-mode #route-review:not(.hidden) { display: block; max-height: 52dvh; overflow: auto; border-top: 0; }
+body.field-mode .route-review-controls { flex-wrap: wrap; justify-content: flex-end; }
+body.field-mode .route-review-controls .button { min-height: 28px; padding: 0 7px; font-size: 9px; }
+body.field-mode .route-step-chip { min-width: 118px; min-height: 48px; }
+body.field-mode .field-mode-toggle::before { content: "⌕"; font-size: 14px; }
+@media (max-width: 760px) {
+  .device-port-row-actions { flex-wrap: wrap; justify-content: flex-start; }
+  .device-port-history { flex-basis: 100%; }
+  .device-detail-actions #btn-export-port-route-svg { width: 28px; min-height: 28px; padding: 0; overflow: hidden; font-size: 0; }
+  .device-detail-actions #btn-export-port-route-svg::before { content: "⇩"; font-size: 14px; }
+}

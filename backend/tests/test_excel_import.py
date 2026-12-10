@@ -2,7 +2,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from scripts.build_hub_data import parse_workbook
 
@@ -30,7 +30,7 @@ def create_workbook(
     chasis = workbook.create_sheet("CHASIS")
     chasis.append(["CHASIS 1 SPLITTERS 1:8"])
     chasis.append(["INPUT", "EDFA 1 COM 1:1"])
-    chasis.append(["OUTPUT", "Salida 1"])
+    chasis.append(["OUTPUT", "S1:1"])
 
     edfas = workbook.create_sheet("EDFAS")
     edfas.append(["EDFA 1"])
@@ -71,6 +71,75 @@ class ParseWorkbookTests(unittest.TestCase):
         })
         self.assertEqual(hub["quality_report"]["unresolved_references"], [])
         self.assertEqual(len(hub["source"]["sha256"]), 64)
+        self.assertEqual(len(hub["odfs"][0]["rows"]), 12)
+        self.assertTrue(all(len(row) == 12 for row in hub["odfs"][0]["rows"]))
+        self.assertEqual(hub["quality_report"]["counts"]["feeders"], 1)
+
+    def test_imports_unnamed_first_odf_as_odf_one_with_exact_12_by_12_grid(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "unnamed-odf.xlsx"
+            create_workbook(path)
+            workbook = load_workbook(path)
+            odf = workbook["ODF"]
+            odf.delete_rows(1, odf.max_row)
+            odf.append(["", *range(1, 13)])
+            for buffer in range(1, 13):
+                row = [f"BUFFER {buffer}"] + [""] * 12
+                if buffer == 11:
+                    row[1] = "CHASIS 1 S1:1"
+                odf.append(row)
+            odf.append(["CIUDAD-IDCABLE (TIPO DE FO SM)"])
+            workbook.save(path)
+            workbook.close()
+
+            hub = parse_workbook(path)
+
+        self.assertEqual(len(hub["odfs"]), 1)
+        odf_data = hub["odfs"][0]
+        self.assertEqual(odf_data["id"], "ODF 1")
+        self.assertTrue(odf_data["name_defaulted"])
+        self.assertEqual(len(odf_data["rows"]), 12)
+        self.assertTrue(all(len(row) == 12 for row in odf_data["rows"]))
+        self.assertEqual(odf_data["rows"][10][0], "CHASIS 1 S1:1")
+        self.assertEqual(odf_data["row_cells"][10][0], "B12")
+        self.assertTrue(any(
+            issue["code"] == "odf_name_defaulted"
+            for issue in hub["quality_report"]["issues"]
+        ))
+
+    def test_quality_report_does_not_silently_correct_suspect_feeder_or_malformed_reference(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "quality.xlsx"
+            create_workbook(path)
+            workbook = load_workbook(path)
+            workbook["Hoja1"]["A4"] = "SDO03"
+            workbook["EDFAS"]["A2"] = "OLT 12 SLOT 5 PON 16 1"
+            workbook.save(path)
+            workbook.close()
+
+            hub = parse_workbook(path)
+
+        issue_codes = {issue["code"] for issue in hub["quality_report"]["issues"]}
+        self.assertIn("feeder_name_suspect", issue_codes)
+        self.assertIn("malformed_reference", issue_codes)
+        self.assertEqual(hub["enlaces_feeders"][0]["feeder"], "SDO03")
+
+    def test_edfa_retains_segmented_pon_and_com_source_cells(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "edfa-details.xlsx"
+            create_workbook(path)
+            workbook = load_workbook(path)
+            workbook["EDFAS"]["A2"] = "OLT-1 SLOT 1 PON 1\nSEGMENTADO"
+            workbook.save(path)
+            workbook.close()
+
+            hub = parse_workbook(path)
+
+        edfa = hub["edfas"][0]
+        self.assertEqual(edfa["olts"][0]["source_cell"], "A2")
+        self.assertTrue(edfa["olts"][0]["segmentado"])
+        self.assertEqual(edfa["coms"], ["COM 1:1"])
+        self.assertEqual(edfa["com_cells"], ["B2"])
 
     def test_rejects_repeated_equipment_ids(self):
         with tempfile.TemporaryDirectory() as directory:

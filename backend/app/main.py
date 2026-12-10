@@ -2,16 +2,19 @@ import json
 import os
 import tempfile
 import uuid
+from datetime import timezone
 from pathlib import Path
+from urllib.parse import unquote
 from xml.etree.ElementTree import ParseError
 from zipfile import BadZipFile
 
-from fastapi import FastAPI, Depends, File, Form, HTTPException, UploadFile
+from fastapi import FastAPI, Depends, File, Form, Header, HTTPException, UploadFile
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from openpyxl.utils.exceptions import InvalidFileException
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from starlette.concurrency import run_in_threadpool
 
 from app.db import SessionLocal, get_session, init_db
 from app.ingest import load_hub, restore_imported_edge_fanout
@@ -37,12 +40,13 @@ from app.schemas import (
 )
 from app import crud
 from app.ingest import imported_edge_key
-from app.models import Edge, ImportBatch, InternalCrossConnect, Node, Project, Simulation
+from app.models import Edge, ImportBatch, InternalCrossConnect, Node, PortChange, Project, Simulation
 from app.ports import list_node_ports
 from scripts.build_hub_data import parse_workbook
 
 app = FastAPI(title="FTTH NOC API", version="1.0.0")
 MAX_EXCEL_IMPORT_BYTES = 20 * 1024 * 1024
+PORT_CHANGE_ACTOR_FALLBACK = "Operador local (sin autenticar)"
 
 frontend_origins = [
     origin.strip()
@@ -56,8 +60,29 @@ app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-    allow_headers=["Content-Type"],
+    allow_headers=["Content-Type", "X-Operator"],
 )
+
+
+def port_change_snapshot(port):
+    return {
+        key: port.get(key)
+        for key in ("status", "state", "alias", "notes", "buffer", "hilo", "location")
+    }
+
+
+def record_port_change(db, node, port_key, actor, before, after):
+    if before == after:
+        return
+    db.add(PortChange(
+        project_id=node.project_id,
+        node_id=node.id,
+        node_external_id=node.external_id,
+        port_key=port_key,
+        actor=unquote((actor or "").strip())[:120] or PORT_CHANGE_ACTOR_FALLBACK,
+        before=before,
+        after=after,
+    ))
 
 
 @app.on_event("startup")
@@ -164,7 +189,7 @@ async def create_node(payload: NodeCreate, db: AsyncSession = Depends(get_sessio
         "OLT": {"slots": [], "ports": []},
         "EDFA": {"coms": [], "olts": [], "rows": []},
         "CHASIS": {"ratio": "", "inputs": [], "input_cells": [], "outputs": [], "output_cells": []},
-        "ODF": {"rows": [], "row_cells": []},
+        "ODF": {"rows": [], "row_cells": [], "row_buffers": []},
     }
     technical = payload.technical.model_dump()
     label = (payload.label or "").strip() or external_id
@@ -411,6 +436,7 @@ async def create_node_port(
     node_id: str,
     project_id: str,
     payload: NodePortCreate,
+    operator: str | None = Header(default=None, alias="X-Operator"),
     db: AsyncSession = Depends(get_session),
 ):
     node = await crud.get_project_node(db, project_id, node_id)
@@ -425,8 +451,10 @@ async def create_node_port(
     custom_ports.append({"port_key": port_key, "label": label})
     meta["custom_ports"] = custom_ports
     node.meta = meta
+    created = next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+    record_port_change(db, node, port_key, operator, {}, port_change_snapshot(created))
     await db.commit()
-    return next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+    return created
 
 
 @app.patch("/api/v1/nodes/{node_id}/ports/bulk")
@@ -434,15 +462,16 @@ async def bulk_update_node_ports(
     node_id: str,
     project_id: str,
     payload: NodePortsBulkUpdate,
+    operator: str | None = Header(default=None, alias="X-Operator"),
     db: AsyncSession = Depends(get_session),
 ):
     node = await crud.get_project_node(db, project_id, node_id)
     if not node:
         raise HTTPException(404, "Equipment not found in this NOC")
     alias_prefix = payload.alias_prefix.strip() if payload.alias_prefix else ""
-    if payload.status is None and not alias_prefix and payload.buffer is None:
-        raise HTTPException(422, "Select a status, alias prefix, or buffer color to apply")
-    if payload.buffer is not None and node.layer != "ODF":
+    if payload.status is None and not alias_prefix and payload.buffer is None and payload.hilo is None:
+        raise HTTPException(422, "Select a status, alias prefix, buffer, or hilo color to apply")
+    if (payload.buffer is not None or payload.hilo is not None) and node.layer != "ODF":
         raise HTTPException(422, "Buffer colors can only be assigned to ODF ports")
 
     ports = list_node_ports(node)
@@ -451,21 +480,53 @@ async def bulk_update_node_ports(
         raise HTTPException(422, "Port list contains duplicates")
     if any(key not in ports_by_key for key in payload.port_keys):
         raise HTTPException(404, "One or more selected ports do not exist on this equipment")
+    if (payload.buffer is not None or payload.hilo is not None) and any(
+        isinstance(ports_by_key[key].get("buffer"), int)
+        for key in payload.port_keys
+    ):
+        raise HTTPException(422, "Buffer and hilo are derived from the physical ODF position")
 
     meta = dict(node.meta or {})
     overrides = dict(meta.get("port_overrides", {}))
     for index, port_key in enumerate(payload.port_keys, start=1):
         current = ports_by_key[port_key]
-        overrides[port_key] = {
+        override = {
             "status": payload.status or current["status"],
             "alias": f"{alias_prefix} {index}" if alias_prefix else current["alias"],
             "notes": current["notes"],
-            "buffer": payload.buffer if payload.buffer is not None else current["buffer"],
         }
+        if payload.buffer is not None:
+            override["buffer"] = payload.buffer
+        elif "manual_buffer" in current:
+            override["buffer"] = current["manual_buffer"]
+        elif current.get("buffer") is None:
+            override["buffer"] = None
+        elif current.get("is_custom"):
+            override["buffer"] = current["buffer"]
+        if payload.hilo is not None:
+            override["hilo"] = payload.hilo
+        elif "manual_hilo" in current:
+            override["hilo"] = current["manual_hilo"]
+        elif current.get("hilo") is None:
+            override["hilo"] = None
+        elif current.get("is_custom"):
+            override["hilo"] = current["hilo"]
+        overrides[port_key] = override
     meta["port_overrides"] = overrides
     node.meta = meta
+    updated = {
+        port["port_key"]: port
+        for port in list_node_ports(node)
+        if port["port_key"] in set(payload.port_keys)
+    }
+    for port_key in payload.port_keys:
+        record_port_change(
+            db, node, port_key, operator,
+            port_change_snapshot(ports_by_key[port_key]),
+            port_change_snapshot(updated[port_key]),
+        )
     await db.commit()
-    return [port for port in list_node_ports(node) if port["port_key"] in set(payload.port_keys)]
+    return [updated[port_key] for port_key in payload.port_keys]
 
 
 @app.patch("/api/v1/nodes/{node_id}/ports/{port_key}")
@@ -474,15 +535,19 @@ async def update_node_port(
     port_key: str,
     project_id: str,
     payload: NodePortUpdate,
+    operator: str | None = Header(default=None, alias="X-Operator"),
     db: AsyncSession = Depends(get_session),
 ):
     node = await crud.get_project_node(db, project_id, node_id)
     if not node:
         raise HTTPException(404, "Equipment not found in this NOC")
-    if not any(port["port_key"] == port_key for port in list_node_ports(node)):
+    ports = {port["port_key"]: port for port in list_node_ports(node)}
+    if port_key not in ports:
         raise HTTPException(404, "Port not found on this equipment")
-    if payload.buffer is not None and node.layer != "ODF":
+    if (payload.buffer is not None or payload.hilo is not None) and node.layer != "ODF":
         raise HTTPException(422, "Buffer colors can only be assigned to ODF ports")
+    if (payload.buffer is not None or payload.hilo is not None) and isinstance(ports[port_key].get("buffer"), int):
+        raise HTTPException(422, "Buffer and hilo are derived from the physical ODF position")
     meta = dict(node.meta or {})
     overrides = dict(meta.get("port_overrides", {}))
     override = payload.model_dump()
@@ -491,12 +556,18 @@ async def update_node_port(
     overrides[port_key] = override
     meta["port_overrides"] = overrides
     node.meta = meta
+    updated = next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+    record_port_change(
+        db, node, port_key, operator,
+        port_change_snapshot(ports[port_key]),
+        port_change_snapshot(updated),
+    )
     await db.commit()
-    return next(port for port in list_node_ports(node) if port["port_key"] == port_key)
+    return updated
 
 
-@app.delete("/api/v1/nodes/{node_id}/ports/{port_key}", status_code=204)
-async def delete_node_port(
+@app.get("/api/v1/nodes/{node_id}/ports/{port_key}/history")
+async def list_port_history(
     node_id: str,
     port_key: str,
     project_id: str,
@@ -505,8 +576,48 @@ async def delete_node_port(
     node = await crud.get_project_node(db, project_id, node_id)
     if not node:
         raise HTTPException(404, "Equipment not found in this NOC")
+    result = await db.execute(
+        select(PortChange)
+        .where(
+            PortChange.project_id == project_id,
+            PortChange.node_id == node_id,
+            PortChange.port_key == port_key,
+        )
+        .order_by(PortChange.changed_at.desc())
+        .limit(200)
+    )
+    return [
+        {
+            "id": item.id,
+            "node_external_id": item.node_external_id,
+            "port_key": item.port_key,
+            "actor": item.actor,
+            "before": item.before,
+            "after": item.after,
+            "changed_at": (
+                item.changed_at.replace(tzinfo=timezone.utc)
+                if item.changed_at.tzinfo is None
+                else item.changed_at
+            ).isoformat(),
+        }
+        for item in result.scalars().all()
+    ]
+
+
+@app.delete("/api/v1/nodes/{node_id}/ports/{port_key}", status_code=204)
+async def delete_node_port(
+    node_id: str,
+    port_key: str,
+    project_id: str,
+    operator: str | None = Header(default=None, alias="X-Operator"),
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
     meta = dict(node.meta or {})
     custom_ports = list(meta.get("custom_ports", []))
+    current = next((port for port in list_node_ports(node) if port["port_key"] == port_key), None)
     if not any(port["port_key"] == port_key for port in custom_ports):
         raise HTTPException(404, "Only manually-added ports can be removed")
     linked = await db.execute(select(Edge.id).where(
@@ -520,6 +631,11 @@ async def delete_node_port(
     overrides.pop(port_key, None)
     meta["port_overrides"] = overrides
     node.meta = meta
+    record_port_change(
+        db, node, port_key, operator,
+        port_change_snapshot(current or {}),
+        {},
+    )
     await db.commit()
 
 
@@ -850,7 +966,7 @@ async def parse_excel_upload(file: UploadFile) -> dict:
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "upload.xlsx"
             path.write_bytes(contents)
-            return parse_workbook(path, file_name=file_name)
+            return await run_in_threadpool(parse_workbook, path, file_name=file_name)
     except (BadZipFile, InvalidFileException, IndexError, KeyError, OSError, ParseError, StopIteration, ValueError) as error:
         raise HTTPException(422, f"No se pudo analizar el libro Excel: {error}") from error
 
@@ -899,7 +1015,9 @@ async def analyze_excel_import(
         "new_equipment": len(incoming_ids - existing_ids),
         "updated_equipment": len(incoming_ids & existing_ids),
         "removed_equipment": len(imported_ids - incoming_ids),
+        "retained_stale_equipment": len(imported_ids - incoming_ids),
         "unresolved_references": hub["quality_report"]["unresolved_references"],
+        "quality_report": hub["quality_report"],
     }
 
 
@@ -919,6 +1037,8 @@ async def apply_excel_import(
         await load_hub(project_id=project_id, hub_data=hub)
     except LookupError as error:
         raise HTTPException(404, "NOC not found") from error
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from error
     return {
         "project_id": project_id,
         "source_file": hub["source"]["file_name"],
@@ -926,7 +1046,9 @@ async def apply_excel_import(
         "added_equipment": len(incoming_ids - existing_ids),
         "updated_equipment": len(incoming_ids & existing_ids),
         "removed_equipment": len(imported_ids - incoming_ids),
+        "retained_stale_equipment": len(imported_ids - incoming_ids),
         "unresolved_references": hub["quality_report"]["unresolved_references"],
+        "quality_report": hub["quality_report"],
     }
 
 
@@ -949,6 +1071,7 @@ async def list_imports(project_id: str, db: AsyncSession = Depends(get_session))
             "imported_at": batch.imported_at.isoformat() if batch.imported_at else None,
             "counts": batch.counts,
             "unresolved_references": batch.unresolved_references,
+            "quality_report": batch.quality_report or {},
         }
         for batch in result.scalars().all()
     ]

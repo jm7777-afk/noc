@@ -2,10 +2,11 @@ import json
 import re
 from pathlib import Path
 
-from sqlalchemy import delete, select
+from sqlalchemy import delete, or_, select
 
 from app.db import SessionLocal
-from app.models import Edge, ImportBatch, Node, Project
+from app.models import Edge, ImportBatch, InternalCrossConnect, Node, Project
+from app.ports import canonical_port_key
 
 
 OLT_REF = re.compile(r"OLT\s*[- ]?\s*(\d+)\s*SLOT\s*(\d+)\s*PON\s*(\d+)", re.IGNORECASE)
@@ -28,6 +29,43 @@ def detect_anomalies(values, dark=0):
     }
 
 
+def remap_port_references(value):
+    if isinstance(value, str):
+        return canonical_port_key(value)
+    if isinstance(value, list):
+        return [remap_port_references(item) for item in value]
+    if isinstance(value, dict):
+        return {key: remap_port_references(item) for key, item in value.items()}
+    return value
+
+
+def migrate_odf_port_keys(meta):
+    meta = dict(meta or {})
+    overrides = meta.get("port_overrides", {})
+    remapped_overrides = {}
+    for is_canonical in (False, True):
+        for key, value in overrides.items():
+            canonical_key = canonical_port_key(key)
+            if (key == canonical_key) != is_canonical:
+                continue
+            previous = remapped_overrides.get(canonical_key, {})
+            remapped_overrides[canonical_key] = {**previous, **value}
+    if overrides:
+        meta["port_overrides"] = remapped_overrides
+    if meta.get("custom_ports"):
+        meta["custom_ports"] = [
+            {
+                **port,
+                "port_key": canonical_port_key(port.get("port_key")),
+            }
+            for port in meta["custom_ports"]
+        ]
+    for field in ("technical", "panel_profile"):
+        if field in meta:
+            meta[field] = remap_port_references(meta[field])
+    return meta
+
+
 async def load_hub(
     path: str | None = None,
     project_id: str | None = None,
@@ -48,10 +86,8 @@ async def load_hub(
     }
 
     async with SessionLocal() as db:
-        technical_by_id = {}
-        port_state_by_id = {}
-        manual_nodes = []
-        manual_edges = []
+        imported_nodes_by_external = {}
+        manual_nodes_by_external = {}
         suppressed_import_edges = set()
         project_query = select(Project)
         if project_id:
@@ -81,52 +117,49 @@ async def load_hub(
                 select(Node).where(Node.project_id == project.id)
             )
             previous_nodes = result.scalars().all()
-            previous_ids = {node.id: node.external_id for node in previous_nodes}
-            technical_by_id = {
-                node.external_id: (node.meta or {}).get("technical")
-                for node in previous_nodes
-                if (node.meta or {}).get("technical")
-            }
-            port_state_by_id = {
-                node.external_id: {
-                    key: (node.meta or {})[key]
-                    for key in ("port_overrides", "custom_ports")
-                    if key in (node.meta or {})
-                }
-                for node in previous_nodes
-                if any(key in (node.meta or {}) for key in ("port_overrides", "custom_ports"))
-            }
-            manual_nodes = [
-                {
-                    "id": node.id,
-                    "external_id": node.external_id,
-                    "layer": node.layer,
-                    "label": node.label,
-                    "feeders": node.feeders,
-                    "anomalies": node.anomalies,
-                    "meta": node.meta,
-                    "search_blob": node.search_blob,
-                }
-                for node in previous_nodes
-                if (node.meta or {}).get("origin", {}).get("sheet") == "Carga manual"
-                and node.external_id not in source_node_ids
-            ]
-            result = await db.execute(
-                select(Edge).where(Edge.project_id == project.id, Edge.is_manual.is_(True))
+            for node in previous_nodes:
+                if (node.meta or {}).get("origin", {}).get("sheet") == "Carga manual":
+                    manual_nodes_by_external[node.external_id] = node
+                else:
+                    imported_nodes_by_external[node.external_id] = node
+                if node.layer == "ODF":
+                    node.meta = migrate_odf_port_keys(node.meta)
+                    result = await db.execute(select(Edge).where(
+                        Edge.project_id == project.id,
+                        or_(Edge.from_node == node.id, Edge.to_node == node.id),
+                    ))
+                    for edge in result.scalars():
+                        if edge.from_node == node.id:
+                            edge.from_port_key = canonical_port_key(edge.from_port_key)
+                        if edge.to_node == node.id:
+                            edge.to_port_key = canonical_port_key(edge.to_port_key)
+                    result = await db.execute(select(InternalCrossConnect).where(
+                        InternalCrossConnect.project_id == project.id,
+                        InternalCrossConnect.node_id == node.id,
+                    ))
+                    for cross_connect in result.scalars():
+                        cross_connect.from_port_key = canonical_port_key(cross_connect.from_port_key)
+                        cross_connect.to_port_key = canonical_port_key(cross_connect.to_port_key)
+            collisions = source_node_ids.intersection(manual_nodes_by_external)
+            if collisions:
+                raise ValueError(
+                    "El Excel colisiona con equipos agregados manualmente: "
+                    + ", ".join(sorted(collisions))
+                )
+            for node in imported_nodes_by_external.values():
+                if node.external_id not in source_node_ids:
+                    meta = dict(node.meta or {})
+                    origin = dict(meta.get("origin") or {})
+                    origin["stale"] = True
+                    meta["origin"] = origin
+                    node.meta = meta
+
+            await db.execute(
+                delete(Edge).where(
+                    Edge.project_id == project.id,
+                    Edge.is_manual.is_(False),
+                )
             )
-            manual_edges = [
-                {
-                    "from_external_id": previous_ids.get(edge.from_node),
-                    "to_external_id": previous_ids.get(edge.to_node),
-                    "from_port_key": edge.from_port_key,
-                    "to_port_key": edge.to_port_key,
-                    "label": edge.label,
-                }
-                for edge in result.scalars().all()
-            ]
-            await db.execute(delete(Edge).where(Edge.project_id == project.id))
-            await db.execute(delete(Node).where(Node.project_id == project.id))
-            await db.flush()
         project.config = {
             **(project.config or {}),
             "feeders": hub.get("enlaces_feeders", []),
@@ -138,25 +171,40 @@ async def load_hub(
 
         def add_node(external_id, layer, label, feeders, anomalies, meta, search_values, origin):
             blob = " ".join(str(value) for value in search_values if value).lower()
-            meta["origin"] = {
+            node_origin = {
                 "sheet": origin.get("source_sheet", "unknown"),
                 "row": origin.get("source_row"),
                 "cell": origin.get("source_cell"),
             }
-            if technical_by_id.get(external_id):
-                meta["technical"] = technical_by_id[external_id]
-            meta.update(port_state_by_id.get(external_id, {}))
-            node = Node(
-                project_id=project.id,
-                external_id=external_id,
-                layer=layer,
-                label=label,
-                feeders=sorted(set(feeders)),
-                anomalies=anomalies,
-                meta=meta,
-                search_blob=blob,
-            )
-            db.add(node)
+            existing = imported_nodes_by_external.get(external_id)
+            if existing:
+                previous_meta = dict(existing.meta or {})
+                preserved = {
+                    key: previous_meta[key]
+                    for key in ("technical", "port_overrides", "custom_ports", "panel_profile")
+                    if key in previous_meta
+                }
+                meta = {**preserved, **meta, "origin": node_origin}
+                existing.layer = layer
+                existing.label = label
+                existing.feeders = sorted(set(feeders))
+                existing.anomalies = anomalies
+                existing.meta = meta
+                existing.search_blob = blob
+                node = existing
+            else:
+                meta["origin"] = node_origin
+                node = Node(
+                    project_id=project.id,
+                    external_id=external_id,
+                    layer=layer,
+                    label=label,
+                    feeders=sorted(set(feeders)),
+                    anomalies=anomalies,
+                    meta=meta,
+                    search_blob=blob,
+                )
+                db.add(node)
             node_map[external_id] = node
             node_feeders[external_id] = set(feeders)
 
@@ -185,6 +233,7 @@ async def load_hub(
                 detect_anomalies([*raw_rows, *edfa["anomalies"]]),
                 {
                     "coms": edfa["coms"],
+                    "com_cells": edfa.get("com_cells", []),
                     "olts": edfa["olts"],
                     "rows": edfa["rows"],
                 },
@@ -235,14 +284,16 @@ async def load_hub(
             add_node(
                 odf["id"], "ODF", odf["id"], feeder_codes,
                 detect_anomalies([odf["id"], *flattened], dark),
-                {"rows": odf["rows"], "row_cells": odf.get("row_cells", [])},
+                {
+                    "rows": odf["rows"],
+                    "row_cells": odf.get("row_cells", []),
+                    "row_buffers": odf.get("row_buffers", []),
+                },
                 [odf["id"], *flattened],
                 odf,
             )
 
-        for manual in manual_nodes:
-            node = Node(project_id=project.id, **manual)
-            db.add(node)
+        for node in manual_nodes_by_external.values():
             node_map[node.external_id] = node
             node_feeders[node.external_id] = set(node.feeders or [])
 
@@ -289,20 +340,6 @@ async def load_hub(
                             f"S{match.group(2)}:{match.group(3)}",
                         )
 
-        for manual in manual_edges:
-            source_id = manual["from_external_id"]
-            destination_id = manual["to_external_id"]
-            if source_id in node_map and destination_id in node_map:
-                db.add(Edge(
-                    project_id=project.id,
-                    from_node=node_map[source_id].id,
-                    to_node=node_map[destination_id].id,
-                    from_port_key=manual["from_port_key"],
-                    to_port_key=manual["to_port_key"],
-                    label=manual["label"],
-                    is_manual=True,
-                ))
-
         counts = {
             "OLTs": len(hub.get("olts", [])),
             "EDFAs": len(hub.get("edfas", [])),
@@ -310,6 +347,10 @@ async def load_hub(
             "ODFs": len(hub["odfs"]),
             "Feeders": len(hub["enlaces_feeders"]),
             "Edges": len(edge_pairs),
+            "Retained stale equipment": sum(
+                node.external_id not in source_node_ids
+                for node in imported_nodes_by_external.values()
+            ),
         }
         source_info = hub.get("source", {})
         quality = hub.get("quality_report", {})
@@ -319,6 +360,7 @@ async def load_hub(
             source_sha256=source_info.get("sha256", ""),
             counts=counts,
             unresolved_references=quality.get("unresolved_references", []),
+            quality_report=quality,
         ))
         await db.commit()
         print(f"Proyecto actualizado: {project.id}")

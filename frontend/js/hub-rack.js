@@ -51,6 +51,19 @@ function portSlug(value) {
   return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "port";
 }
 
+function readableTextColor(hex) {
+  const channels = hex.match(/[0-9a-f]{2}/gi)?.map(value => parseInt(value, 16) / 255);
+  if (!channels || channels.length !== 3) return "#fff";
+  const luminance = channels
+    .map(value => value <= .04045 ? value / 12.92 : ((value + .055) / 1.055) ** 2.4)
+    .reduce((sum, value, index) => sum + value * [0.2126, 0.7152, 0.0722][index], 0);
+  return luminance >= .179 ? "#14202b" : "#f8fbff";
+}
+
+function edfaPonPortKey(input) {
+  return `pon-in-${portSlug(input.olt)}-${portSlug(input.slot)}-${portSlug(input.pon)}`;
+}
+
 function makePortInteractive(element, portKey, label) {
   if (!portKey) return element;
   element.classList.add("front-port-interactive");
@@ -121,7 +134,7 @@ function drawManualPortStrip(svg, node, x, y, limit, step = 28) {
   }
 }
 
-function drawOltFront(svg, node, focusedPorts = []) {
+function drawOltFront(svg, node, focusedPorts = [], ports = []) {
   appendText(svg, 40, 78, "CONTROL / ESTADO", "front-section-label");
   svg.appendChild(svgElement("rect", { x: 35, y: 88, width: 75, height: 228, rx: 5, class: "front-control-panel" }));
   for (const [index, label] of ["PWR", "RUN", "ALM"].entries()) {
@@ -140,6 +153,7 @@ function drawOltFront(svg, node, focusedPorts = []) {
     ...allPorts.map(port => port.slot),
   ].map(normalizeSlot).filter(slot => slot !== null))].sort((a, b) => a - b);
   const visibleSlots = slots.slice(0, 19);
+  const portDetails = new Map(ports.map(port => [port.port_key, port]));
   const cardWidth = visibleSlots.length
     ? Math.min(64, (826 - (visibleSlots.length - 1) * 4) / visibleSlots.length)
     : 38;
@@ -175,12 +189,23 @@ function drawOltFront(svg, node, focusedPorts = []) {
           cx: px + 5, cy: py + 4, r: isFocused ? 5 : 4,
           class: `front-slot-port${isFocused ? " port-match" : ""}`,
         });
+        const key = `olt-${portSlug(slotPorts[port].slot)}-${portSlug(slotPorts[port].pon)}-${portSlug(slotPorts[port].port)}`;
+        const details = portDetails.get(key) || {};
+        const source = slotPorts[port].source_cell
+          ? ` · OLT!${slotPorts[port].source_cell}`
+          : "";
         makePortInteractive(
           connector,
-          `olt-${portSlug(slotPorts[port].slot)}-${portSlug(slotPorts[port].pon)}-${portSlug(slotPorts[port].port)}`,
-          `Slot ${slot} · PON ${slotPorts[port].pon}:${slotPorts[port].port}`,
+          key,
+          `Slot ${slot} · PON ${slotPorts[port].pon}:${slotPorts[port].port} · ${feeder}`,
         );
-        connector.appendChild(svgElement("title", {}, `Slot ${slot}, PON ${slotPorts[port].pon}:${slotPorts[port].port}${isFocused ? " · Puerto buscado" : ""} · ${feeder}`));
+        connector.appendChild(svgElement("title", {}, [
+          `Slot ${slot} · PON ${slotPorts[port].pon}:${slotPorts[port].port}`,
+          `Feeder: ${feeder}`,
+          `Estado Excel: ${details.source_status || "sin estado indicado"}`,
+          source,
+          isFocused ? "Puerto buscado" : "",
+        ].filter(Boolean).join(" · ")));
         svg.appendChild(connector);
       }
       if (slotPorts.length > 16) {
@@ -214,6 +239,7 @@ function getEdfaPortRows(node) {
       index,
       number: match ? match[2] : String(index + 1),
       portKey: match ? `com-${match[1]}-${match[2]}` : `com-${index + 1}`,
+      sourceCell: node.meta?.com_cells?.[index] || "",
     });
   });
   return [...banks.entries()].flatMap(([bank, ports]) => {
@@ -229,8 +255,18 @@ function getEdfaPortRows(node) {
   });
 }
 
+function edfaInputPanelBottom(node) {
+  const inputEnd = 110 + (node.meta?.olts || []).length * 22;
+  const statusY = Math.max(244, inputEnd + 14);
+  return statusY + 48;
+}
+
 function edfaManualPortsY(node) {
-  return Math.max(310, 82 + getEdfaPortRows(node).length * 64 + 8);
+  return Math.max(
+    310,
+    82 + getEdfaPortRows(node).length * 64 + 8,
+    edfaInputPanelBottom(node) + 8,
+  );
 }
 
 function edfaFrontHeight(node) {
@@ -238,24 +274,30 @@ function edfaFrontHeight(node) {
 }
 
 function drawEdfaFront(svg, node) {
-  svg.appendChild(svgElement("rect", { x: 36, y: 78, width: 192, height: 238, rx: 5, class: "front-control-panel" }));
+  const panelBottom = edfaInputPanelBottom(node);
+  svg.appendChild(svgElement("rect", { x: 36, y: 78, width: 192, height: panelBottom - 78, rx: 5, class: "front-control-panel" }));
   appendText(svg, 50, 98, "PON IN · AZUL · REFERENCIAS OLT", "front-section-label");
   const inputs = node.meta?.olts || [];
-  inputs.slice(0, 8).forEach((input, index) => {
-    const x = 49 + (index % 2) * 84;
-    const y = 110 + Math.floor(index / 2) * 24;
+  inputs.forEach((input, index) => {
+    const x = 49;
+    const y = 110 + index * 22;
     const label = `${input.olt} · S${input.slot}/P${input.pon}`;
     const group = svgElement("g", { class: "front-pon-input" });
-    group.appendChild(svgElement("title", {}, `${label} · entrada óptica EDFA`));
-    group.appendChild(svgElement("rect", { x, y, width: 78, height: 18, rx: 3, class: "front-pon-input-body front-pon-input-body--azul" }));
+    makePortInteractive(group, edfaPonPortKey(input), label);
+    group.appendChild(svgElement("title", {}, `${label} · entrada óptica EDFA${input.segmentado ? " · SEGMENTADO" : ""}${input.source_cell ? ` · EDFAS!${input.source_cell}` : ""}`));
+    group.appendChild(svgElement("rect", { x, y, width: 166, height: 18, rx: 3, class: "front-pon-input-body front-pon-input-body--azul" }));
     group.appendChild(svgElement("circle", { cx: x + 7, cy: y + 9, r: 3, class: "front-pon-input-led" }));
     appendText(group, x + 13, y + 12, label, "front-pon-input-label");
+    if (input.segmentado) {
+      group.appendChild(svgElement("rect", { x: x + 139, y: y + 2, width: 24, height: 14, rx: 2, class: "front-segmented-badge" }));
+      appendText(group, x + 151, y + 11, "SEG", "front-segmented-label", { "text-anchor": "middle" });
+    }
     svg.appendChild(group);
   });
-  if (inputs.length > 8) appendText(svg, 50, 211, `+${inputs.length - 8} entradas · ver referencias`, "front-small-label");
-  appendText(svg, 50, 244, "ESTADO / TELEMETRÍA", "front-section-label");
-  appendText(svg, 50, 260, "NO DISPONIBLE", "front-display-subtext");
-  appendText(svg, 50, 291, "PWR  ·  ALM  ·  OPT", "front-small-label");
+  const statusY = Math.max(244, 110 + inputs.length * 22 + 14);
+  appendText(svg, 50, statusY, "ESTADO / TELEMETRÍA", "front-section-label");
+  appendText(svg, 50, statusY + 16, "NO DISPONIBLE", "front-display-subtext");
+  appendText(svg, 50, statusY + 42, "PWR  ·  ALM  ·  OPT", "front-small-label");
 
   const rows = getEdfaPortRows(node);
   rows.forEach((row, rowIndex) => {
@@ -266,7 +308,7 @@ function drawEdfaFront(svg, node) {
     svg.appendChild(svgElement("rect", { x: 247, y: y + 20, width: 705, height: 42, rx: 4, class: "front-port-bank" }));
     row.ports.forEach((port, index) => {
       drawConnector(svg, 258 + index * 42, y + 22, port.number, {
-        description: `${port.value} · puerto registrado en el Excel`,
+        description: `${port.value} · puerto EDFA · ${port.sourceCell ? `EDFAS!${port.sourceCell}` : "celda de origen no disponible"}`,
         portKey: port.portKey,
         portLabel: port.value,
         connectorClass: "front-connector--verde",
@@ -282,13 +324,15 @@ function drawEdfaFront(svg, node) {
 function drawChassisFront(svg, node) {
   const inputs = node.meta?.inputs || [];
   const outputs = node.meta?.outputs || [];
+  const inputCells = node.meta?.input_cells || [];
+  const outputCells = node.meta?.output_cells || [];
   appendText(svg, 40, 79, `ENTRADAS · ${inputs.length} REFERENCIAS`, "front-section-label");
   svg.appendChild(svgElement("rect", { x: 34, y: 87, width: 337, height: 224, rx: 5, class: "front-port-bank" }));
   inputs.slice(0, 16).forEach((value, index) => {
     const x = 48 + (index % 4) * 78;
     const y = 110 + Math.floor(index / 4) * 47;
     drawConnector(svg, x, y, `IN ${index + 1}`, {
-      description: value,
+      description: `${value}${inputCells[index] ? ` · CHASIS!${inputCells[index]}` : ""}`,
       portKey: `in-${index + 1}`,
       portLabel: value,
     });
@@ -307,7 +351,7 @@ function drawChassisFront(svg, node) {
     const x = 598 + (index % 8) * 42;
     const y = 111 + Math.floor(index / 8) * 91;
     drawConnector(svg, x, y, value.slice(0, 7), {
-      description: value,
+      description: `${value}${outputCells[index] ? ` · CHASIS!${outputCells[index]}` : ""}`,
       portKey: `ou-${index + 1}`,
       portLabel: value,
     });
@@ -327,48 +371,78 @@ function shortenFiberReference(value) {
 
 function drawOdfFront(svg, node, showBuffers) {
   const allRows = (node.meta?.rows || [])
-    .map((row, sourceRowIndex) => ({ row, sourceRowIndex }))
+    .map((row, sourceRowIndex) => ({
+      row,
+      sourceRowIndex,
+      buffer: node.meta?.row_buffers?.[sourceRowIndex] || sourceRowIndex + 1,
+    }))
     .filter(({ row }) => !isPortHeaderRow(row));
+  const rowsByBuffer = new Map(allRows.map(item => [item.buffer, item]));
   const customPorts = node.meta?.custom_ports || [];
   const manualRows = Math.ceil(customPorts.length / 12);
-  const rows = allRows.slice(0, Math.max(0, 14 - manualRows));
-  appendText(svg, 40, 78, "BANDEJAS / MAPA DE HILOS · CELDAS DEL EXCEL", "front-section-label");
-  svg.appendChild(svgElement("rect", { x: 34, y: 86, width: 912, height: 226, rx: 5, class: "front-odf-panel" }));
-  for (let col = 0; col < 12; col += 1) {
-    const x = 103 + col * 69;
-    appendText(svg, x + 20, 105, String(col + 1).padStart(2, "0"), "front-odf-column", { "text-anchor": "middle" });
+  const panelHeight = 226 + manualRows * 16;
+  appendText(svg, 40, 78, "BUFFERS · COLUMNAS VERTICALES / HILOS · FILAS HORIZONTALES", "front-section-label");
+  svg.appendChild(svgElement("rect", { x: 34, y: 86, width: 912, height: panelHeight, rx: 5, class: "front-odf-panel" }));
+  for (let buffer = 1; buffer <= 12; buffer += 1) {
+    const color = BUFFER_COLOR_SEQUENCE[buffer - 1];
+    const x = 78 + (buffer - 1) * 69;
+    svg.appendChild(svgElement("rect", {
+      x, y: 92, width: 62, height: 14, rx: 2, class: "front-odf-header",
+      "aria-label": `Buffer ${buffer} · ${color.label}`,
+      style: `--fiber-color:${color.color}`,
+    }));
+    appendText(svg, x + 31, 102, `B${buffer}`, "front-odf-column", {
+      "text-anchor": "middle",
+      style: `fill:${readableTextColor(color.color)}`,
+    });
   }
-  rows.forEach(({ row, sourceRowIndex }, rowIndex) => {
-    const y = 112 + rowIndex * 14;
-    appendText(svg, 45, y + 8, String(rowIndex + 1).padStart(2, "0"), "front-odf-row");
-    for (let col = 0; col < 12; col += 1) {
-      const value = row[col] || "";
-      const sourceCell = node.meta?.row_cells?.[sourceRowIndex]?.[col];
-      const x = 78 + col * 69;
+  for (let hilo = 1; hilo <= 12; hilo += 1) {
+    const color = BUFFER_COLOR_SEQUENCE[hilo - 1];
+    const y = 112 + (hilo - 1) * 14;
+    svg.appendChild(svgElement("rect", {
+      x: 42, y, width: 30, height: 11, rx: 2, class: "front-odf-header",
+      "aria-label": `Hilo ${hilo} · ${color.label}`,
+      style: `--fiber-color:${color.color}`,
+    }));
+    appendText(svg, 57, y + 8, `H${hilo}`, "front-odf-row", {
+      "text-anchor": "middle",
+      style: `fill:${readableTextColor(color.color)}`,
+    });
+    for (let buffer = 1; buffer <= 12; buffer += 1) {
+      const source = rowsByBuffer.get(buffer);
+      const value = source?.row?.[hilo - 1] || "";
+      const sourceCell = node.meta?.row_cells?.[source?.sourceRowIndex]?.[hilo - 1];
+      const x = 78 + (buffer - 1) * 69;
       const dark = String(value).trim().toUpperCase() === "OSCURO";
       const mapped = Boolean(value) && !dark;
-      const portKey = `odf-r${sourceRowIndex + 1}-c${col + 1}`;
-      const buffer = node.meta?.port_overrides?.[portKey]?.buffer;
-      const bufferColor = showBuffers ? BUFFER_COLORS[buffer] : null;
+      const portKey = `odf-b${buffer}-h${hilo}`;
+      const fiber = BUFFER_COLOR_SEQUENCE[buffer - 1];
+      const bufferColor = showBuffers && !dark ? fiber.color : null;
       const cell = svgElement("g", {
         class: `front-odf-cell${dark ? " dark" : ""}${mapped ? " mapped" : ""}${bufferColor ? " buffer-marked" : ""}`,
+        style: bufferColor
+          ? `--buffer-color:${bufferColor};--buffer-ink:${readableTextColor(bufferColor)}`
+          : "",
       });
       makePortInteractive(
         cell,
-        `odf-r${sourceRowIndex + 1}-c${col + 1}`,
-        `Fila ${sourceRowIndex + 1} · puerto ${col + 1} · ${value || "sin dato"}`,
+        portKey,
+        `${node.external_id} · B${buffer} ${fiber.label} · H${hilo} ${BUFFER_COLOR_SEQUENCE[hilo - 1].label} · ${value || "sin dato"}`,
       );
-      cell.appendChild(svgElement("title", {}, `${value || "Sin dato"}${buffer ? ` · Buffer ${buffer}` : ""}${sourceCell ? ` · ${node.meta?.origin?.sheet}!${sourceCell}` : ""}`));
+      cell.appendChild(svgElement("title", {}, [
+        `${node.external_id} · Buffer ${buffer} ${fiber.label} · Hilo ${hilo} ${BUFFER_COLOR_SEQUENCE[hilo - 1].label}`,
+        value || "Sin dato",
+        sourceCell ? `ODF!${sourceCell}` : "",
+      ].filter(Boolean).join(" · ")));
       cell.appendChild(svgElement("rect", {
         x, y, width: 62, height: 11, rx: 2, class: "front-odf-adapter",
-        style: bufferColor ? `--buffer-color:${bufferColor}` : "",
       }));
       appendText(cell, x + 31, y + 8, value ? shortenFiberReference(value) : "—", "front-odf-label", { "text-anchor": "middle" });
       svg.appendChild(cell);
     }
-  });
-  customPorts.slice(0, 168).forEach((port, index) => {
-    const rowIndex = rows.length + Math.floor(index / 12);
+  }
+  customPorts.forEach((port, index) => {
+    const rowIndex = 12 + Math.floor(index / 12);
     const col = index % 12;
     const y = 112 + rowIndex * 14;
     const x = 78 + col * 69;
@@ -378,6 +452,9 @@ function drawOdfFront(svg, node, showBuffers) {
     const bufferColor = showBuffers ? BUFFER_COLORS[buffer] : null;
     const cell = svgElement("g", {
       class: `front-odf-cell custom mapped${bufferColor ? " buffer-marked" : ""}`,
+      style: bufferColor
+        ? `--buffer-color:${bufferColor};--buffer-ink:${readableTextColor(bufferColor)}`
+        : "",
     });
     makePortInteractive(cell, port.port_key, displayLabel);
     cell.appendChild(svgElement("title", {}, `${displayLabel} · puerto manual${buffer ? ` · Buffer ${buffer}` : ""}`));
@@ -389,7 +466,12 @@ function drawOdfFront(svg, node, showBuffers) {
     svg.appendChild(cell);
     if (col === 0) appendText(svg, 45, y + 8, `M${Math.floor(index / 12) + 1}`, "front-odf-row");
   });
-  appendText(svg, 40, 337, `${rows.length} filas de distribución · ${customPorts.length} puertos manuales · ${node.anomalies?.darkCount || 0} celdas OSCURO declaradas`, "front-footer");
+  appendText(svg, 40, 337 + manualRows * 16, `${allRows.length} buffers con datos fuente · ${customPorts.length} puertos manuales · ${node.anomalies?.darkCount || 0} celdas OSCURO declaradas`, "front-footer");
+}
+
+function odfFrontHeight(node) {
+  const manualRows = Math.ceil((node.meta?.custom_ports || []).length / 12);
+  return Math.max(FRONT_HEIGHT, FRONT_HEIGHT + manualRows * 16);
 }
 
 function getConfiguredPanelSections(ports, profile) {
@@ -455,7 +537,8 @@ export function renderDeviceFront(container, node, options = {}) {
   const configuredProfile = panelSections.length > 0;
   const height = configuredProfile
     ? configuredPanelProfileHeight(panelSections)
-    : node.layer === "EDFA" ? edfaFrontHeight(node) : FRONT_HEIGHT;
+    : node.layer === "EDFA" ? edfaFrontHeight(node)
+      : node.layer === "ODF" ? odfFrontHeight(node) : FRONT_HEIGHT;
   svg.setAttribute("viewBox", `0 0 ${FRONT_WIDTH} ${height}`);
   svg.setAttribute("role", "group");
   svg.setAttribute("aria-label", `Vista frontal detallada esquemática de ${node.external_id}`);
@@ -478,7 +561,7 @@ export function renderDeviceFront(container, node, options = {}) {
     height,
   );
   if (configuredProfile) drawConfiguredPanelProfile(svg, node, panelSections, profile);
-  else if (node.layer === "OLT") drawOltFront(svg, node, options.focusedPorts || []);
+  else if (node.layer === "OLT") drawOltFront(svg, node, options.focusedPorts || [], options.ports || []);
   else if (node.layer === "EDFA") drawEdfaFront(svg, node);
   else if (node.layer === "CHASIS") drawChassisFront(svg, node);
   else drawOdfFront(svg, node, options.showBuffers);

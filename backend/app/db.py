@@ -44,4 +44,12 @@ async def init_db():
             if "to_port_key" not in edge_columns:
                 sync_conn.execute(text("ALTER TABLE edges ADD COLUMN to_port_key VARCHAR(120)"))
 
+            import_columns = {
+                column["name"] for column in inspect(sync_conn).get_columns("import_batches")
+            }
+            if "quality_report" not in import_columns:
+                sync_conn.execute(
+                    text("ALTER TABLE import_batches ADD COLUMN quality_report JSON NOT NULL DEFAULT '{}' ")
+                )
+
         await conn.run_sync(migrate_schema)

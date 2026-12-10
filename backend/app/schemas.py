@@ -93,10 +93,17 @@ class EdgeOut(BaseModel):
 
 class NodePortUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
-    status: Literal["unknown", "in_service", "reserved", "out_of_service"] = "unknown"
+    status: Literal[
+        "unknown", "free", "occupied", "damaged", "reserved", "segmented",
+        "dark", "in_service", "out_of_service",
+    ] = "unknown"
     alias: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=500)
     buffer: Literal[
+        "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
+        "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
+    ] | None = None
+    hilo: Literal[
         "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
         "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
     ] | None = None
@@ -110,9 +117,16 @@ class NodePortCreate(BaseModel):
 class NodePortsBulkUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
     port_keys: list[str] = Field(min_length=1, max_length=500)
-    status: Literal["unknown", "in_service", "reserved", "out_of_service"] | None = None
+    status: Literal[
+        "unknown", "free", "occupied", "damaged", "reserved", "segmented",
+        "dark", "in_service", "out_of_service",
+    ] | None = None
     alias_prefix: str | None = Field(default=None, max_length=80)
     buffer: Literal[
+        "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
+        "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
+    ] | None = None
+    hilo: Literal[
         "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
         "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
     ] | None = None

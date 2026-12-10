@@ -14,22 +14,28 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - La navegación de ruta incorpora migas de pan por equipo/puerto y controles atrás/adelante; un doble clic en un equipo de la topología abre su frontal ampliado.
 - Los selectores de enlaces manuales se pueden filtrar escribiendo y requieren elegir explícitamente ambos equipos y puertos antes de simular un cambio.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
-- Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
+- Los puertos ODF importados usan claves físicas estables `odf-b{buffer}-h{hilo}` y derivan buffer/hilo de su posición; los puertos manuales sin posición pueden llevar buffer asignado.
+- Filtro de puertos por estado, copia de ubicación y enlace directo compartible que abre el equipo y puerto correspondiente.
+- Historial por puerto con valores anteriores/nuevos, fecha y operador declarado; se admiten estados libre, ocupado, dañado, reservado, segmentado y oscuro.
+- Los colores manuales de buffer/hilo actualizan la ubicación solo para puertos ODF sin coordenada importada.
+- Exportación de ruta en SVG y modo campo responsive centrado en búsqueda y trazado.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
 - Edición del identificador, etiqueta y feeders de los equipos; la baja se bloquea cuando quedan enlaces o cruces documentados.
 - Perfiles frontales configurables por operador, con referencia verificada y grupos formados únicamente por puertos existentes. Los puertos no agrupados permanecen visibles y el frontal esquemático original se conserva como alternativa.
 - Varios NOC con inventario independiente.
-- Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
+- Importación de Excel desde la interfaz, con vista previa y reporte de calidad en análisis e historial: referencias mal formadas, sospechosas, duplicadas, fuera de lugar y destinos inexistentes.
 - Búsqueda de rutas bidireccional por OLT/slot/PON, EDFA/COM, chasis/splitter, ODF, feeder, buffer e hilo.
 - Una búsqueda como `OLT 3 slot 15 pon 13` selecciona el OLT y resalta el puerto coincidente en el diagrama, el frontal SVG y su fila editable.
 - El buscador libre también interpreta EDFA/COM, chasis/slot/splitter, ODF/feeder, buffer e hilo. La guía ODF presenta buffers como columnas y hilos como filas, con el orden Azul, Naranja, Verde, Marrón, Gris, Blanco, Rojo, Negro, Amarillo, Mora, Rosa y Agua.
 - Simulación de mudanzas punto a punto con vista antes/después, confirmación y auditoría; las rutas aprobadas sobreviven a la resincronización del Excel.
 - Edición en lote del estado, prefijo de alias y color de buffer de los puertos visibles.
+- Los cambios de puerto se guardan en `port_changes`; el nombre local se envía en `X-Operator` codificado para Unicode. Es una etiqueta declarada, no autenticación.
 - Búsqueda de equipos y feeders en la vista de racks lógicos.
 - API FastAPI y almacenamiento PostgreSQL o SQLite.
 
 Los cambios de puertos y enlaces manuales sobreviven a la resincronización de la fuente. Las relaciones
-importadas se mantienen diferenciadas de las manuales. Las vistas físicas son esquemáticas y no aportan
+importadas se mantienen diferenciadas de las manuales; el equipo que falta en una nueva hoja queda marcado
+como obsoleto y no se elimina. Las vistas físicas son esquemáticas y no aportan
 telemetría ni validan la instalación real.
 
 La búsqueda de ruta resuelve componentes conectados en ambos sentidos y resalta los equipos y enlaces
@@ -64,10 +70,27 @@ Sin un inventario inicial, la API crea un perfil NOC vacío para comenzar.
 
 Para importar desde la web, selecciona **Importar Excel**, analiza el archivo y confirma la sincronización
 en el NOC activo. Se admiten libros `.xlsx` de hasta 20 MB con las hojas `Hoja1`, `OLT`, `EDFAS`,
-`CHASIS` y `ODF`; `Hoja1` debe incluir `FEEDER` en su tercera fila. La vista previa muestra los equipos
-nuevos, los que se actualizarán y las referencias no resueltas. Al aplicar, se reemplaza el inventario
-importado de ese NOC y se conservan las ediciones técnicas, puertos y enlaces manuales. El archivo temporal
-se elimina al finalizar el análisis y el Excel no se guarda en Git.
+`CHASIS` y `ODF`; `Hoja1` debe incluir `FEEDER` en su tercera fila. La vista previa indica altas,
+actualizaciones, equipos ausentes que quedarán obsoletos y hallazgos de calidad con hoja/celda cuando esté
+disponible. Ningún nombre sospechoso se corrige silenciosamente. Al aplicar, se conservan las ediciones
+técnicas, perfiles, alias, puertos manuales, cruces internos y enlaces manuales. Los puertos ODF usan
+buffer/hilo de la posición física; no cambies esos valores derivados. El historial conserva el reporte de
+calidad de cada importación. El archivo temporal se elimina al finalizar el análisis y el Excel no se guarda
+en Git.
+
+### Fuente de datos FTTH solicitada
+
+El libro «Diagrama de conectorizacion FTTH Hub Castillito» no está incluido en el workspace. Las pruebas
+actuales usan libros sintéticos; por tanto, todavía no están verificados los conteos de producción
+(5 OLT, 20 EDFA, 20 CHASIS, 11 ODF, 21 feeders), los 144 puertos del ODF 1 ni sus cruces reales. Para
+certificar la importación, analiza el archivo original y revisa el reporte de calidad antes de aplicarlo.
+
+### Supuestos que requieren validación con la fuente
+
+- La migración de claves antiguas `odf-rN-cM` interpreta `N` como buffer físico y `M` como hilo.
+- Los equipos que desaparecen del Excel se conservan marcados como obsoletos para proteger relaciones y datos manuales.
+- Los avisos de calidad no bloquean la importación; el operador debe resolverlos o aceptar expresamente las discrepancias.
+- La relación entre un PON OLT y su referencia en EDFA debe validarse contra el libro real, especialmente cuando aparezca la marca «segmentado».
 
 Como alternativa local para cargar el libro fuente predeterminado en el perfil `Hub Castillito`, ejecuta
 `python scripts\seed.py` desde `backend`.
@@ -80,7 +103,7 @@ el mismo origen. Antes de desplegar:
 1. Crea una base PostgreSQL administrada y configura `DATABASE_URL` con su URL interna.
    El servicio convierte `postgresql://` al dialecto asíncrono requerido.
 2. Despliega el Blueprint desde el repositorio y verifica `/health`.
-3. Configura autenticación y acceso restringido antes de introducir datos reales.
+3. Configura autenticación SSO/MFA, autorización por NOC y acceso restringido antes de introducir datos reales.
 
 **Seguridad:** esta versión no implementa autenticación ni autorización. No expongas una instancia
 con inventario real a Internet hasta colocarla detrás de un control de acceso adecuado. No cargues
@@ -92,7 +115,8 @@ contraseñas, secretos, direcciones de gestión ni topología operativa en este 
 y archivos `.env`. El perfil que se crea en una instalación limpia es genérico y vacío; carga los datos
 de cada sitio en su instancia protegida.
 
-Antes de producción, añade autenticación SSO/MFA y roles, auditoría de cambios, migraciones formales,
+La auditoría actual cubre cambios de puertos, pero no verifica la identidad del operador ni cubre todos
+los cambios. Antes de producción, añade autenticación SSO/MFA y roles, auditoría integral, migraciones formales,
 copias de seguridad con restauración probada y una fuente autorizada de telemetría.
 
 ## Laboratorio visual de cableado FTTH
@@ -140,6 +164,7 @@ La matriz de brechas y la arquitectura recomendada están documentadas en [PLATF
 - `hub-graph.js` y `hub-render.js`: construcción de topología, recorridos y representación del grafo.
 - `hub-rack.js`: componentes SVG esquemáticos y renderizado de perfiles frontales configurados.
 - `device-panel-profile.js`: estado, edición y validación del perfil frontal.
+- `app-dialog.js`: confirmaciones y entradas propias, accesibles, sin diálogos nativos.
 - `cabling-workspace.js`: plano interactivo y flujos de cableado.
 - `hub-ui.js`: coordinación de la pantalla principal y conexión entre módulos.
 

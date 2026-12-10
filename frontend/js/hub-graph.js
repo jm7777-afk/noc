@@ -38,6 +38,25 @@ function matchesOltId(source, query) {
     : containsValue(source, query);
 }
 
+function matchesOdfId(source, query) {
+  const requested = normalizeSearch(query).match(/^\s*(?:odf\s*)?(\d+)\s*$/)?.[1];
+  if (requested) {
+    const sourceNumber = normalizeSearch(source).match(/^odf\s*(\d+)$/)?.[1];
+    return sourceNumber === requested;
+  }
+  return normalizeSearch(source).trim() === normalizeSearch(query).trim();
+}
+
+function fiberColorNumber(value) {
+  const normalized = normalizeSearch(value).trim();
+  const names = BUFFER_COLOR_NAMES.map(normalizeSearch);
+  const number = Number(normalized);
+  if (Number.isInteger(number) && number >= 1 && number <= names.length) return number;
+  const color = normalized === "morado" ? "mora" : normalized === "aqua" ? "agua" : normalized;
+  const index = names.indexOf(color);
+  return index < 0 ? null : index + 1;
+}
+
 function portSlug(value) {
   return String(value ?? "").trim().toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-|-$/g, "") || "port";
 }
@@ -91,19 +110,6 @@ function stripStructuredRouteTerms(query) {
   return patterns.reduce((text, pattern) => text.replace(pattern, " "), query)
     .replace(/\s+/g, " ")
     .trim();
-}
-
-function matchesFiberColor(source, query) {
-  const rawQuery = normalizeSearch(query).trim();
-  const normalizedQuery = rawQuery === "morado" ? "mora" : rawQuery === "aqua" ? "agua" : rawQuery;
-  const numericColor = Number(normalizedQuery);
-  if (Number.isInteger(numericColor) && numericColor >= 1 && numericColor <= BUFFER_COLOR_NAMES.length) {
-    return String(source ?? "").trim() === normalizedQuery
-      || containsValue(source, BUFFER_COLOR_NAMES[numericColor - 1]);
-  }
-  const colorIndex = BUFFER_COLOR_NAMES.indexOf(normalizedQuery.toUpperCase());
-  return containsValue(source, query)
-    || (colorIndex >= 0 && String(source ?? "").trim() === String(colorIndex + 1));
 }
 
 function routeFilterGroups(graph, route = {}) {
@@ -160,33 +166,23 @@ function routeFilterGroups(graph, route = {}) {
     buffer: route.buffer,
     hilo: route.hilo,
   }, (node, fields) => {
-    const odfRows = (node.meta?.rows || []).filter(row => !(
-      row.length > 0 && row.every((value, index) => String(value).trim() === String(index + 1))
-    ));
-    const rows = odfRows.flat();
-    const assignedBuffers = Object.values(node.meta?.port_overrides || {})
-      .map(value => value?.buffer)
-      .filter(Boolean);
     const relatedFeeders = graph.feeders.filter(item =>
       (node.feeders || []).some(feeder => containsValue(feeder, item.feeder)));
     const feederValues = [
       ...(node.feeders || []),
       ...relatedFeeders.map(item => item.feeder),
     ];
-    const bufferValues = [
-      ...assignedBuffers,
-      ...relatedFeeders.map(item => item.buffer),
-      ...rows,
-    ];
-    const threadValues = [
-      ...rows,
-      ...odfRows.map((_, index) => String(index + 1)),
-      ...relatedFeeders.map(item => item.hilo),
-    ];
-    return (!fields.odf || containsValue(node.external_id, fields.odf))
+    const bufferNumber = fields.buffer ? fiberColorNumber(fields.buffer) : null;
+    const threadNumber = fields.hilo ? fiberColorNumber(fields.hilo) : null;
+    const rowBuffers = node.meta?.row_buffers || [];
+    const hasBuffer = !bufferNumber || rowBuffers.includes(bufferNumber)
+      || (!rowBuffers.length && bufferNumber <= (node.meta?.rows || []).length);
+    const hasThread = !threadNumber || (node.meta?.rows || []).some(row =>
+      row.length >= threadNumber);
+    return (!fields.odf || matchesOdfId(node.external_id, fields.odf))
       && (!fields.odfFeeder || feederValues.some(value => containsValue(value, fields.odfFeeder)))
-      && (!fields.buffer || bufferValues.some(value => matchesFiberColor(value, fields.buffer)))
-      && (!fields.hilo || threadValues.some(value => matchesFiberColor(value, fields.hilo)));
+      && hasBuffer
+      && hasThread;
   });
   return groups;
 }

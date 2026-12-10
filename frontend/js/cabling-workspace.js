@@ -1,4 +1,5 @@
-import { renderDeviceFront } from "./hub-rack.js?v=20261210-v3-8";
+import { renderDeviceFront } from "./hub-rack.js?v=20261210-v3-11";
+import { confirmAction, promptValues } from "./app-dialog.js?v=1";
 
 const $ = id => document.getElementById(id);
 const localApi = `${location.protocol}//${location.hostname}:8000/api/v1`;
@@ -243,10 +244,25 @@ function renderConnections() {
     const peer=internal?node.external_id:(state.nodes.find(n=>n.id===(row.from_node===node.id?row.to_node:row.from_node))?.external_id||'Equipo');
     return `<article class="cabling-connection"><strong>${internal?'⌁ Cruce interno':'↗ Enlace externo'} · ${esc(row.label||peer)}</strong><span>${esc(a)} → ${esc(b)}${internal?` · ${row.status==='confirmed'?'Confirmado':'Pendiente'}`:` · ${row.is_manual?'Manual':'Importado'}`}</span>${internal?`${row.notes?`<small>${esc(row.notes)}</small>`:''}<button type="button" data-edit="${row.id}">Editar</button><button type="button" data-status="${row.id}" data-next="${row.status==='confirmed'?'pending':'confirmed'}">${row.status==='confirmed'?'Marcar pendiente':'Confirmar cruce'}</button><button type="button" data-delete="${row.id}">Eliminar</button>`:(row.is_manual?`<button type="button" data-delete-edge="${row.id}">Eliminar enlace manual</button>`:'<small>Registro importado · solo lectura</small>')}</article>`;
   }).join(''):'<p class="muted">Este equipo todavía no tiene conexiones registradas.</p>';
-  $('cabling-connections').querySelectorAll('[data-edit]').forEach(button=>button.addEventListener('click',async()=>{const row=state.internals.find(item=>item.id===button.dataset.edit);if(!row)return;const label=prompt('Etiqueta del cruce interno:',row.label||'');if(label===null)return;const notes=prompt('Observaciones:',row.notes||'');if(notes===null)return;try{await api(`/internal-cross-connects/${row.id}?project_id=${encodeURIComponent(state.projectId)}`,{method:'PATCH',body:JSON.stringify({label:label.trim()||null,notes:notes.trim()})});await load();toast('Cruce interno actualizado.');}catch(error){toast(error.message);}}));
+  $('cabling-connections').querySelectorAll('[data-edit]').forEach(button=>button.addEventListener('click',async()=>{
+    const row=state.internals.find(item=>item.id===button.dataset.edit);
+    if(!row)return;
+    const values=await promptValues('Editar cruce interno','Actualiza la etiqueta y las observaciones del cruce.',[
+      {name:'label',label:'Etiqueta',value:row.label||'',maxLength:120},
+      {name:'notes',label:'Observaciones',value:row.notes||'',maxLength:500,multiline:true},
+    ],{confirmLabel:'Guardar cambios'});
+    if(!values)return;
+    try{await api(`/internal-cross-connects/${row.id}?project_id=${encodeURIComponent(state.projectId)}`,{method:'PATCH',body:JSON.stringify({label:values.label.trim()||null,notes:values.notes.trim()})});await load();toast('Cruce interno actualizado.');}catch(error){toast(error.message);}
+  }));
   $('cabling-connections').querySelectorAll('[data-status]').forEach(button=>button.addEventListener('click',async()=>{try{await api(`/internal-cross-connects/${button.dataset.status}?project_id=${encodeURIComponent(state.projectId)}`,{method:'PATCH',body:JSON.stringify({status:button.dataset.next})});await load();toast('Estado de verificación actualizado.');}catch(error){toast(error.message);}}));
-  $('cabling-connections').querySelectorAll('[data-delete]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('¿Eliminar este cruce interno?'))return;try{await api(`/internal-cross-connects/${button.dataset.delete}?project_id=${encodeURIComponent(state.projectId)}`,{method:'DELETE'});await load();toast('Cruce eliminado.');}catch(error){toast(error.message);}}));
-  $('cabling-connections').querySelectorAll('[data-delete-edge]').forEach(button=>button.addEventListener('click',async()=>{if(!confirm('¿Eliminar este enlace externo manual?'))return;try{await api(`/edges/${button.dataset.deleteEdge}?project_id=${encodeURIComponent(state.projectId)}`,{method:'DELETE'});await load();toast('Enlace externo eliminado.');}catch(error){toast(error.message);}}));
+  $('cabling-connections').querySelectorAll('[data-delete]').forEach(button=>button.addEventListener('click',async()=>{
+    if(!await confirmAction('Eliminar cruce interno','La relación se eliminará permanentemente del inventario.',{confirmLabel:'Eliminar cruce',danger:true}))return;
+    try{await api(`/internal-cross-connects/${button.dataset.delete}?project_id=${encodeURIComponent(state.projectId)}`,{method:'DELETE'});await load();toast('Cruce eliminado.');}catch(error){toast(error.message);}
+  }));
+  $('cabling-connections').querySelectorAll('[data-delete-edge]').forEach(button=>button.addEventListener('click',async()=>{
+    if(!await confirmAction('Eliminar enlace externo manual','El enlace dejará de formar parte de las rutas registradas.',{confirmLabel:'Eliminar enlace',danger:true}))return;
+    try{await api(`/edges/${button.dataset.deleteEdge}?project_id=${encodeURIComponent(state.projectId)}`,{method:'DELETE'});await load();toast('Enlace externo eliminado.');}catch(error){toast(error.message);}
+  }));
 }
 $('cabling-form').addEventListener('submit',async event=>{
   event.preventDefault(); const internal=$('cabling-type').value==='internal';

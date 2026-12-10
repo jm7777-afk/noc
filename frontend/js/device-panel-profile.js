@@ -1,3 +1,5 @@
+import { confirmAction } from "./app-dialog.js?v=1";
+
 export function createDevicePanelProfileEditor({
   form,
   sectionLabelInput,
@@ -108,7 +110,11 @@ export function createDevicePanelProfileEditor({
 
   async function remove() {
     if (!node?.meta?.panel_profile) return;
-    if (!window.confirm(`¿Quitar el perfil frontal personalizado de ${node.external_id}? No se eliminarán sus puertos.`)) return;
+    if (!await confirmAction(
+      "Quitar perfil frontal personalizado",
+      `Se quitarán los grupos de puertos de ${node.external_id}. Los puertos y sus datos no se eliminarán.`,
+      { confirmLabel: "Quitar perfil", danger: true },
+    )) return;
     try {
       const updated = await deleteProfile(node);
       await afterChange(updated, `Perfil frontal quitado de ${updated.external_id}`);

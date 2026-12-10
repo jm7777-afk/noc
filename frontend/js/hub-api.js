@@ -3,7 +3,14 @@ const API = window.NOC_API_BASE || (window.location.port === "5500" ? localApi :
 export const PROJECT_ID = "";
 
 async function request(path, options) {
-  const response = await fetch(`${API}${path}`, options);
+  const requestOptions = { ...options };
+  const headers = new Headers(requestOptions.headers || {});
+  const operator = localStorage.getItem("noc-operator-name")?.trim();
+  if (operator && requestOptions.method && requestOptions.method !== "GET") {
+    headers.set("X-Operator", encodeURIComponent(operator));
+  }
+  requestOptions.headers = headers;
+  const response = await fetch(`${API}${path}`, requestOptions);
   if (!response.ok) {
     let detail = `${response.status} ${response.statusText}`;
     try {
@@ -113,6 +120,12 @@ export function updatePort(projectId, nodeId, portKey, values) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(values),
     },
+  );
+}
+
+export function fetchPortHistory(projectId, nodeId, portKey) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/ports/${encodeURIComponent(portKey)}/history?project_id=${encodeURIComponent(projectId)}`,
   );
 }
 

@@ -5,7 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <meta name="theme-color" content="#07111f" />
   <title>NOC FTTH | Consola de operaciones</title>
-  <link rel="stylesheet" href="css/app.css?v=20261225" />
+  <link rel="stylesheet" href="css/app.css?v=20261210-v3-11" />
 </head>
 <body>
   <header class="topbar">
@@ -49,6 +49,7 @@
     <div class="noc-controls">
       <label class="sr-only" for="noc-selector">NOC activo</label>
       <select id="noc-selector" class="noc-selector" aria-label="Seleccionar NOC"></select>
+      <button id="btn-field-mode" class="noc-settings-button field-mode-toggle" type="button" aria-pressed="false">Modo campo</button>
       <button id="btn-noc-settings" class="noc-settings-button" type="button" aria-label="Configurar NOC">Configurar NOC</button>
     </div>
     <div class="topbar-status">
@@ -105,11 +106,15 @@
           </div>
           <span class="filter-glyph">⌕</span>
         </div>
-        <label class="field-label" for="search-input">Buscar equipo o puerto</label>
+        <label id="search-field-label" class="field-label" for="search-input">Buscar equipo o puerto</label>
         <div class="search-wrap">
           <span aria-hidden="true">⌕</span>
           <input id="search-input" type="search" placeholder="Ej. OLT 3 slot 15 PON 13 · EDFA 2 COM 1:4 · ODF feeder azul" autocomplete="off" />
           <kbd>Ctrl K</kbd>
+        </div>
+        <div id="port-search-result" class="port-search-result hidden" role="status" aria-live="polite">
+          <span id="port-search-result-text"></span>
+          <button id="btn-open-port-result" type="button">Ver puerto y ruta ↗</button>
         </div>
 
         <label class="field-label" for="layer-filter">Capa de red</label>
@@ -243,6 +248,7 @@
               <span id="route-review-position" aria-live="polite">0 / 0</span>
               <button id="btn-route-step-previous" class="icon-button" type="button" aria-label="Equipo anterior" title="Equipo anterior">‹</button>
               <button id="btn-route-step-next" class="icon-button" type="button" aria-label="Siguiente equipo" title="Siguiente equipo">›</button>
+              <button id="btn-export-route-svg" class="button button-secondary" type="button">Exportar ruta SVG</button>
             </div>
           </div>
           <div id="route-review-steps" class="route-review-steps" aria-label="Equipos conectados en el trazado"></div>
@@ -268,10 +274,6 @@
             <span class="schematic-badge">ESQUEMA · DOBLE CLIC PARA AMPLIAR</span>
           </div>
           <div id="rack-preview" class="rack-preview" aria-label="Vista frontal esquemática; selecciona un puerto para seguir la ruta"></div>
-          <div id="port-search-result" class="port-search-result hidden" role="status">
-            <span id="port-search-result-text"></span>
-            <button id="btn-open-port-result" type="button">Ver puerto en detalle ↗</button>
-          </div>
           <p class="rack-disclaimer">Haz clic en el panel o en un equipo de la topología para ampliarlo. La vista es esquemática; no representa mediciones físicas.</p>
           <button id="btn-open-device-detail" class="rack-open-button">Ampliar panel frontal <span>↗</span></button>
           <button id="btn-open-rack" class="rack-open-button">Ver todos los equipos en racks <span>↗</span></button>
@@ -450,6 +452,7 @@
           <h2 id="device-detail-title">Detalle del equipo</h2>
         </div>
         <div class="device-detail-actions">
+          <button id="btn-export-port-route-svg" class="button button-secondary" type="button">Exportar ruta SVG</button>
           <button id="btn-device-expand" class="button button-secondary" type="button" aria-pressed="false">Ampliar panel</button>
           <button id="btn-close-device-detail" class="close-button" aria-label="Cerrar detalle del equipo">×</button>
         </div>
@@ -524,18 +527,44 @@
               <span id="device-port-count" class="schematic-badge">0</span>
             </div>
             <label class="port-search-label">Buscar puerto<input id="device-port-search" type="search" placeholder="Etiqueta, alias o estado"></label>
+            <label class="port-search-label">Filtrar estado
+              <select id="device-port-state-filter" class="select-control">
+                <option value="">Todos los estados</option>
+                <option value="free">Libre</option>
+                <option value="occupied">Ocupado</option>
+                <option value="damaged">Dañado</option>
+                <option value="reserved">Reservado</option>
+                <option value="segmented">Segmentado</option>
+                <option value="dark">Oscuro</option>
+                <option value="in_service">En servicio</option>
+                <option value="out_of_service">Fuera de servicio</option>
+                <option value="unknown">No verificado</option>
+              </select>
+            </label>
             <form id="device-port-bulk-form" class="device-port-bulk-form">
               <strong>Edición rápida de resultados</strong>
               <div>
                 <select name="status" aria-label="Aplicar estado en lote">
                   <option value="">Mantener estado</option>
                   <option value="unknown">No verificado</option>
+                  <option value="free">Libre</option><option value="occupied">Ocupado</option>
+                  <option value="damaged">Dañado</option>
                   <option value="in_service">En servicio</option>
                   <option value="reserved">Reservado</option>
+                  <option value="segmented">Segmentado</option><option value="dark">Oscuro</option>
                   <option value="out_of_service">Fuera de servicio</option>
                 </select>
                 <select id="device-port-bulk-buffer" name="buffer" aria-label="Aplicar color de buffer en lote">
                   <option value="">Mantener buffer</option>
+                  <option value="AZUL">1 · Azul</option><option value="NARANJA">2 · Naranja</option>
+                  <option value="VERDE">3 · Verde</option><option value="MARRON">4 · Marrón</option>
+                  <option value="GRIS">5 · Gris</option><option value="BLANCO">6 · Blanco</option>
+                  <option value="ROJO">7 · Rojo</option><option value="NEGRO">8 · Negro</option>
+                  <option value="AMARILLO">9 · Amarillo</option><option value="MORA">10 · Mora</option>
+                  <option value="ROSA">11 · Rosa</option><option value="AGUA">12 · Agua</option>
+                </select>
+                <select id="device-port-bulk-hilo" name="hilo" aria-label="Aplicar color de hilo en lote">
+                  <option value="">Mantener hilo</option>
                   <option value="AZUL">1 · Azul</option><option value="NARANJA">2 · Naranja</option>
                   <option value="VERDE">3 · Verde</option><option value="MARRON">4 · Marrón</option>
                   <option value="GRIS">5 · Gris</option><option value="BLANCO">6 · Blanco</option>
@@ -618,6 +647,11 @@
           </div>
           <button class="button button-primary" type="submit">Guardar configuración</button>
         </form>
+        <section class="settings-section">
+          <h3>Identidad local para auditoría</h3>
+          <label>Nombre del operador<input id="operator-name" maxlength="120" autocomplete="name" placeholder="Ej. Operador NOC"></label>
+          <p class="device-detail-disclaimer">Se adjunta a cambios de puertos, pero no verifica identidad ni sustituye autenticación.</p>
+        </section>
         <form id="create-noc-form" class="settings-section">
           <h3>Agregar otro NOC</h3>
           <div class="form-grid">
@@ -648,8 +682,19 @@
     </div>
   </section>
 
+  <dialog id="action-dialog" class="app-action-dialog" aria-labelledby="action-dialog-title" aria-describedby="action-dialog-message">
+    <form>
+      <h2 id="action-dialog-title"></h2>
+      <p id="action-dialog-message"></p>
+      <div id="action-dialog-fields" class="app-action-dialog-fields"></div>
+      <div class="app-action-dialog-actions">
+        <button id="action-dialog-cancel" class="button button-secondary" type="button">Cancelar</button>
+        <button id="action-dialog-confirm" class="button button-primary" type="button">Confirmar</button>
+      </div>
+    </form>
+  </dialog>
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261210-v3-8"></script>
-  <script type="module" src="js/cabling-workspace.js?v=20261210-v3-7"></script>
+  <script type="module" src="js/hub-ui.js?v=20261210-v3-12"></script>
+  <script type="module" src="js/cabling-workspace.js?v=20261210-v3-8"></script>
 </body>
 </html>
