@@ -1,0 +1,14 @@
+services:
+  api:
+    build: ./backend
+    ports: ["8000:8000"]
+    environment:
+      DATABASE_URL: sqlite+aiosqlite:///./hub_castillito.db
+    volumes:
+      - ./backend:/app
+      - ./data:/app/data
+  web:
+    image: nginx:alpine
+    ports: ["5500:80"]
+    volumes:
+      - ./frontend:/usr/share/nginx/html:ro

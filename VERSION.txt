@@ -1,0 +1,3 @@
+FTTH NOC Digital - Laboratorio visual V3 local
+Base: noc-ftth-laboratorio-visual-v2.zip
+Objetivo: pruebas locales aisladas; no desplegar en producción.

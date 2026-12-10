@@ -1,0 +1,150 @@
+from datetime import datetime
+from typing import Literal
+from pydantic import BaseModel, ConfigDict, Field
+
+
+class ProjectOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    name: str
+    hub_name: str
+    config: dict = Field(default_factory=dict)
+    created_at: datetime
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    hub_name: str = Field(min_length=1, max_length=120)
+    location: str = Field(default="", max_length=160)
+    timezone: str = Field(default="America/Caracas", max_length=80)
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    hub_name: str | None = Field(default=None, min_length=1, max_length=120)
+    location: str | None = Field(default=None, max_length=160)
+    timezone: str | None = Field(default=None, max_length=80)
+
+
+class NodeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    project_id: str
+    external_id: str
+    layer: str
+    label: str
+    feeders: list
+    anomalies: dict
+    meta: dict
+
+
+class NodeTechnicalUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    manufacturer: str | None = Field(default=None, max_length=120)
+    model: str | None = Field(default=None, max_length=120)
+    serial_number: str | None = Field(default=None, max_length=120)
+    rack: str | None = Field(default=None, max_length=120)
+    ru: str | None = Field(default=None, max_length=40)
+    management_ip: str | None = Field(default=None, max_length=64)
+    notes: str | None = Field(default=None, max_length=1000)
+
+
+class NodeCreate(BaseModel):
+    project_id: str
+    external_id: str = Field(min_length=1, max_length=120)
+    layer: Literal["OLT", "EDFA", "CHASIS", "ODF"]
+    label: str | None = Field(default=None, max_length=120)
+    feeders: list[str] = Field(default_factory=list)
+    technical: NodeTechnicalUpdate = Field(default_factory=NodeTechnicalUpdate)
+
+
+class EdgeOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    from_node: str
+    to_node: str
+    label: str | None
+    is_manual: bool = False
+    from_port_key: str | None = None
+    to_port_key: str | None = None
+    from_port_label: str | None = None
+    to_port_label: str | None = None
+
+
+class NodePortUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["unknown", "in_service", "reserved", "out_of_service"] = "unknown"
+    alias: str = Field(default="", max_length=120)
+    notes: str = Field(default="", max_length=500)
+    buffer: Literal[
+        "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
+        "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
+    ] | None = None
+
+
+class NodePortCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(min_length=1, max_length=120)
+
+
+class NodePortsBulkUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    port_keys: list[str] = Field(min_length=1, max_length=500)
+    status: Literal["unknown", "in_service", "reserved", "out_of_service"] | None = None
+    alias_prefix: str | None = Field(default=None, max_length=80)
+    buffer: Literal[
+        "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
+        "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
+    ] | None = None
+
+
+class ManualEdgeCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str
+    from_node: str
+    to_node: str
+    from_port_key: str = Field(min_length=1, max_length=120)
+    to_port_key: str = Field(min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=200)
+
+
+class RouteSimulationApply(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str
+    name: str = Field(min_length=1, max_length=120)
+    from_node: str
+    to_node: str
+    from_port_key: str = Field(min_length=1, max_length=120)
+    to_port_key: str = Field(min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=200)
+    replace_edge_id: str | None = None
+
+
+class SimulationIn(BaseModel):
+    project_id: str
+    name: str
+    state: dict
+
+
+class SimulationOut(SimulationIn):
+    model_config = ConfigDict(from_attributes=True)
+    id: str
+    created_at: datetime
+
+
+class InternalCrossConnectCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    project_id: str
+    node_id: str
+    from_port_key: str = Field(min_length=1, max_length=120)
+    to_port_key: str = Field(min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=200)
+    status: Literal["pending", "confirmed"] = "pending"
+    notes: str = Field(default="", max_length=1000)
+
+
+class InternalCrossConnectUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str | None = Field(default=None, max_length=200)
+    status: Literal["pending", "confirmed"] | None = None
+    notes: str | None = Field(default=None, max_length=1000)
