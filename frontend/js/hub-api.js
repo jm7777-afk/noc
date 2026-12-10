@@ -46,6 +46,42 @@ export function createNode(node) {
   });
 }
 
+export function updateNode(projectId, nodeId, values) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(values),
+    },
+  );
+}
+
+export function updateNodePanelProfile(projectId, nodeId, profile) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/panel-profile?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(profile),
+    },
+  );
+}
+
+export function deleteNodePanelProfile(projectId, nodeId) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}/panel-profile?project_id=${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function deleteNode(projectId, nodeId) {
+  return request(
+    `/nodes/${encodeURIComponent(nodeId)}?project_id=${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+}
+
 export function updateNodeTechnical(projectId, nodeId, technical) {
   return request(
     `/nodes/${encodeURIComponent(nodeId)}/technical?project_id=${encodeURIComponent(projectId)}`,

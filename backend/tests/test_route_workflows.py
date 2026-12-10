@@ -211,6 +211,155 @@ class RouteWorkflowTests(unittest.TestCase):
             ports.append(response.json())
         return node_id, ports
 
+    def test_equipment_update_changes_search_identity_and_enforces_unique_ids(self):
+        node_id, _ = self.create_device_with_ports("OLT-OLD", "OLT", [])
+        other_id, _ = self.create_device_with_ports("OLT-OTHER", "OLT", [])
+
+        updated = self.client.patch(
+            f"/api/v1/nodes/{node_id}?project_id={self.project_id}",
+            json={
+                "external_id": "OLT-NEW",
+                "label": "Acceso principal",
+                "feeders": ["FD-02", "FD-01", "FD-02"],
+            },
+        )
+        self.assertEqual(updated.status_code, 200, updated.text)
+        self.assertEqual(updated.json()["external_id"], "OLT-NEW")
+        self.assertEqual(updated.json()["label"], "Acceso principal")
+        self.assertEqual(updated.json()["feeders"], ["FD-01", "FD-02"])
+
+        search = self.client.get(
+            f"/api/v1/nodes?project_id={self.project_id}&q=fd-02"
+        )
+        self.assertEqual([node["id"] for node in search.json()], [node_id])
+
+        duplicate = self.client.patch(
+            f"/api/v1/nodes/{node_id}?project_id={self.project_id}",
+            json={"external_id": "OLT-OTHER"},
+        )
+        self.assertEqual(duplicate.status_code, 409, duplicate.text)
+        renamed_default_label = self.client.patch(
+            f"/api/v1/nodes/{other_id}?project_id={self.project_id}",
+            json={"external_id": "OLT-OTHER-RENAMED"},
+        )
+        self.assertEqual(renamed_default_label.status_code, 200, renamed_default_label.text)
+        self.assertEqual(renamed_default_label.json()["label"], "OLT-OTHER-RENAMED")
+        wrong_project = self.client.patch(
+            f"/api/v1/nodes/{other_id}?project_id=missing-project",
+            json={"label": "No autorizado"},
+        )
+        self.assertEqual(wrong_project.status_code, 404, wrong_project.text)
+
+    def test_equipment_delete_requires_all_connections_to_be_removed(self):
+        node_a, ports_a = self.create_device_with_ports("OLT-DELETE", "OLT", ["PON 1", "PON 2"])
+        node_b, ports_b = self.create_device_with_ports("ODF-DELETE", "ODF", ["Hilo 1"])
+        cross = self.client.post("/api/v1/internal-cross-connects", json={
+            "project_id": self.project_id,
+            "node_id": node_a,
+            "from_port_key": ports_a[0]["port_key"],
+            "to_port_key": ports_a[1]["port_key"],
+        })
+        self.assertEqual(cross.status_code, 201, cross.text)
+
+        blocked_cross = self.client.delete(
+            f"/api/v1/nodes/{node_a}?project_id={self.project_id}"
+        )
+        self.assertEqual(blocked_cross.status_code, 409, blocked_cross.text)
+        remove_cross = self.client.delete(
+            f"/api/v1/internal-cross-connects/{cross.json()['id']}?project_id={self.project_id}"
+        )
+        self.assertEqual(remove_cross.status_code, 204, remove_cross.text)
+
+        edge = self.client.post("/api/v1/edges", json={
+            "project_id": self.project_id,
+            "from_node": node_a,
+            "to_node": node_b,
+            "from_port_key": ports_a[0]["port_key"],
+            "to_port_key": ports_b[0]["port_key"],
+        })
+        self.assertEqual(edge.status_code, 201, edge.text)
+        blocked_edge = self.client.delete(
+            f"/api/v1/nodes/{node_a}?project_id={self.project_id}"
+        )
+        self.assertEqual(blocked_edge.status_code, 409, blocked_edge.text)
+
+        remove_edge = self.client.delete(
+            f"/api/v1/edges/{edge.json()['id']}?project_id={self.project_id}"
+        )
+        self.assertEqual(remove_edge.status_code, 204, remove_edge.text)
+        deleted = self.client.delete(
+            f"/api/v1/nodes/{node_a}?project_id={self.project_id}"
+        )
+        self.assertEqual(deleted.status_code, 204, deleted.text)
+        remaining = self.client.get(
+            f"/api/v1/nodes?project_id={self.project_id}"
+        ).json()
+        self.assertNotIn(node_a, {node["id"] for node in remaining})
+
+    def test_panel_profile_groups_only_existing_ports_and_can_be_removed(self):
+        node_id, ports = self.create_device_with_ports(
+            "OLT-PROFILE",
+            "OLT",
+            ["PON 1", "PON 2"],
+        )
+        profile = {
+            "profile_name": "Panel verificado",
+            "source_reference": "Ficha técnica rev. 2",
+            "sections": [{
+                "label": "Tarjeta documentada",
+                "port_keys": [ports[0]["port_key"]],
+            }],
+        }
+        saved = self.client.put(
+            f"/api/v1/nodes/{node_id}/panel-profile?project_id={self.project_id}",
+            json=profile,
+        )
+        self.assertEqual(saved.status_code, 200, saved.text)
+        self.assertEqual(saved.json()["meta"]["panel_profile"]["profile_name"], "Panel verificado")
+
+        duplicate_assignment = self.client.put(
+            f"/api/v1/nodes/{node_id}/panel-profile?project_id={self.project_id}",
+            json={
+                **profile,
+                "sections": [
+                    {"label": "Tarjeta A", "port_keys": [ports[0]["port_key"]]},
+                    {"label": "Tarjeta B", "port_keys": [ports[0]["port_key"]]},
+                ],
+            },
+        )
+        self.assertEqual(duplicate_assignment.status_code, 422, duplicate_assignment.text)
+
+        unknown_port = self.client.put(
+            f"/api/v1/nodes/{node_id}/panel-profile?project_id={self.project_id}",
+            json={
+                **profile,
+                "sections": [{"label": "Tarjeta", "port_keys": ["not-a-port"]}],
+            },
+        )
+        self.assertEqual(unknown_port.status_code, 422, unknown_port.text)
+
+        removed = self.client.delete(
+            f"/api/v1/nodes/{node_id}/panel-profile?project_id={self.project_id}"
+        )
+        self.assertEqual(removed.status_code, 200, removed.text)
+        self.assertNotIn("panel_profile", removed.json()["meta"])
+        remaining_ports = self.client.get(
+            f"/api/v1/nodes/{node_id}/ports?project_id={self.project_id}"
+        ).json()
+        self.assertEqual(len(remaining_ports), 2)
+
+    def test_panel_profile_put_is_allowed_by_cors_preflight(self):
+        response = self.client.options(
+            "/api/v1/nodes/test-node/panel-profile",
+            headers={
+                "Origin": "http://127.0.0.1:5500",
+                "Access-Control-Request-Method": "PUT",
+                "Access-Control-Request-Headers": "content-type",
+            },
+        )
+        self.assertEqual(response.status_code, 200, response.text)
+        self.assertIn("PUT", response.headers["access-control-allow-methods"])
+
     def test_internal_cross_connect_lifecycle_and_port_conflicts(self):
         node_a, ports_a = self.create_device_with_ports("OLT-TEST", "OLT", ["PON 1", "PON 2", "PON 3"])
         node_b, ports_b = self.create_device_with_ports("ODF-TEST", "ODF", ["Hilo 1"])

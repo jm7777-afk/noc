@@ -298,6 +298,11 @@
               <button type="button" class="cabling-tool active" data-tool="select" title="Seleccionar y mover">↖ Seleccionar</button>
               <button type="button" class="cabling-tool" data-tool="connect" title="Preparar una conexión">⌁ Conectar</button>
               <button type="button" id="cabling-reset-layout" class="cabling-tool" title="Restablecer distribución">▦ Ordenar</button>
+              <div class="cabling-zoom" role="group" aria-label="Zoom del plano">
+                <button type="button" id="cabling-zoom-out" class="cabling-tool" title="Alejar el plano" aria-label="Alejar plano">−</button>
+                <button type="button" id="cabling-zoom-reset" class="cabling-tool" title="Restablecer zoom">100%</button>
+                <button type="button" id="cabling-zoom-in" class="cabling-tool" title="Acercar el plano" aria-label="Acercar plano">+</button>
+              </div>
             </div>
           </div>
           <div id="cabling-canvas" class="cabling-canvas"><svg id="cabling-svg" role="img" aria-label="Diagrama de cableado FTTH"></svg></div>
@@ -305,6 +310,7 @@
         </section>
         <aside class="cabling-inspector">
           <div class="cabling-panel-title"><span>GESTIÓN VISUAL</span><strong>Crear conexión</strong></div>
+          <button id="cabling-open-front" class="button button-secondary cabling-open-front" type="button" disabled>Abrir panel frontal del equipo</button>
           <form id="cabling-form" class="cabling-form">
             <label>Tipo de conexión<select id="cabling-type"><option value="internal">Cruce interno</option><option value="external">Enlace externo</option></select></label>
             <label>Equipo de origen<select id="cabling-source" required></select></label>
@@ -323,6 +329,19 @@
         </aside>
       </div>
     </section>
+    <dialog id="cabling-front-modal" class="cabling-front-modal" aria-labelledby="cabling-front-title">
+      <div class="cabling-front-dialog">
+        <header class="cabling-front-header">
+          <div>
+            <span class="eyebrow">VISTA ESQUEMÁTICA · DATOS DOCUMENTADOS</span>
+            <h2 id="cabling-front-title">Panel frontal</h2>
+            <p>Selecciona dos puertos en este panel para preparar un cruce interno o un enlace externo.</p>
+          </div>
+          <button id="cabling-front-close" class="icon-button" type="button" aria-label="Cerrar panel frontal">×</button>
+        </header>
+        <div id="cabling-front-render" class="cabling-front-render"></div>
+      </dialog>
+    </div>
     <footer class="app-footer">
       <span id="noc-footer-name">NOC FTTH · COPIA DIGITAL</span>
       <div class="footer-import-info">
@@ -459,6 +478,35 @@
         <aside class="device-technical-panel">
           <span class="route-caption">DATOS FÍSICOS Y DE GESTIÓN</span>
           <p class="device-detail-disclaimer">Se guardan aparte de los datos importados del Excel.</p>
+          <form id="device-identity-form" class="form-grid device-identity-form">
+            <label>Identificador<input name="external_id" required maxlength="120"></label>
+            <label>Etiqueta<input name="label" maxlength="120"></label>
+            <label class="form-span">Feeders (separados por coma)<input name="feeders" maxlength="500"></label>
+            <button class="button button-primary form-span" type="submit">Guardar datos del equipo</button>
+          </form>
+          <div class="device-delete-control">
+            <p class="device-detail-disclaimer">La API bloquea la eliminación mientras existan enlaces o cruces documentados.</p>
+            <button id="btn-delete-device" class="button button-danger" type="button">Eliminar equipo</button>
+          </div>
+          <section class="device-panel-profile">
+            <div class="device-port-heading">
+              <div><span class="route-caption">CONFIGURACIÓN EXPLÍCITA</span><strong>Perfil del panel frontal</strong></div>
+            </div>
+            <p class="device-detail-disclaimer">Agrupa puertos existentes según una referencia verificada. Esto no inventa cantidades ni certifica una disposición física.</p>
+            <form id="device-panel-profile-form" class="device-profile-form">
+              <label>Nombre del perfil<input name="profile_name" required maxlength="120" placeholder="Ej. Panel según ficha rev. 2"></label>
+              <label>Referencia verificada<input name="source_reference" required maxlength="300" placeholder="Manual, revisión o etiqueta inspeccionada"></label>
+              <label>Nombre del grupo<input id="device-profile-section-label" maxlength="80" placeholder="Ej. Tarjeta identificada"></label>
+              <label>Puertos existentes del grupo
+                <select id="device-profile-section-ports" multiple size="7"></select>
+                <small>Usa Ctrl/⌘ para seleccionar varios. Un puerto no puede aparecer en dos grupos.</small>
+              </label>
+              <button id="device-profile-add-section" class="button button-secondary" type="button">Agregar grupo seleccionado</button>
+              <div id="device-panel-profile-sections" class="device-profile-sections"></div>
+              <button class="button button-primary" type="submit">Guardar perfil frontal</button>
+              <button id="device-panel-profile-reset" class="button button-secondary" type="button">Quitar perfil personalizado</button>
+            </form>
+          </section>
           <form id="device-technical-form" class="form-grid">
             <label>Fabricante<input name="manufacturer" maxlength="120" autocomplete="organization"></label>
             <label>Modelo<input name="model" maxlength="120"></label>
@@ -601,7 +649,7 @@
   </section>
 
   <div id="toast" class="toast hidden" role="status"></div>
-  <script type="module" src="js/hub-ui.js?v=20261225"></script>
-  <script type="module" src="js/cabling-workspace.js?v=20261209-v3"></script>
+  <script type="module" src="js/hub-ui.js?v=20261210-v3-8"></script>
+  <script type="module" src="js/cabling-workspace.js?v=20261210-v3-7"></script>
 </body>
 </html>

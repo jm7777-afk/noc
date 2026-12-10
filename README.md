@@ -16,6 +16,8 @@ El repositorio contiene el código de la aplicación, no inventarios operativos.
 - Edición persistente de estado, alias y notas por puerto; se conservan aparte de los datos importados.
 - Asignación explícita de color de buffer por puerto ODF. La asociación no se deduce cuando la fuente no la acredita.
 - Creación de puertos manuales y enlaces punto a punto, con eliminación protegida para enlaces importados.
+- Edición del identificador, etiqueta y feeders de los equipos; la baja se bloquea cuando quedan enlaces o cruces documentados.
+- Perfiles frontales configurables por operador, con referencia verificada y grupos formados únicamente por puertos existentes. Los puertos no agrupados permanecen visibles y el frontal esquemático original se conserva como alternativa.
 - Varios NOC con inventario independiente.
 - Importación de Excel desde la interfaz, con validación, resumen de equipos y referencias sin resolver antes de confirmar.
 - Búsqueda de rutas bidireccional por OLT/slot/PON, EDFA/COM, chasis/splitter, ODF, feeder, buffer e hilo.
@@ -95,7 +97,9 @@ copias de seguridad con restauración probada y una fuente autorizada de telemet
 
 ## Laboratorio visual de cableado FTTH
 
-La interfaz incorpora el espacio **Laboratorio FTTH**, accesible desde la navegación principal. Permite explorar equipos por directorios, visualizar enlaces externos existentes y documentar cruces internos de puertos.
+La interfaz incorpora el espacio **Laboratorio FTTH**, accesible desde la navegación principal. Permite explorar equipos por directorios, visualizar enlaces externos existentes y documentar cruces internos de puertos. El panel frontal esquemático se abre desde el inspector o con doble clic en un equipo; sus puertos documentados se pueden seleccionar para preparar la conexión en el laboratorio.
+
+Los paneles OLT y EDFA muestran slots y puertos COM referenciados por los datos importados, no capacidad física supuesta. Las vistas siguen siendo esquemáticas y no sustituyen un perfil validado por fabricante/modelo.
 
 - **Enlace externo:** conecta un puerto de un equipo con un puerto de otro equipo y reutiliza el recurso de enlaces existente (`edges`).
 - **Cruce interno:** relaciona dos puertos distintos del mismo equipo mediante el recurso `internal_cross_connects`.
@@ -117,6 +121,7 @@ El laboratorio es una herramienta de documentación y simulación visual; no sus
 ### Mejoras del laboratorio visual (V3 local)
 
 - Los puertos visibles en las tarjetas del plano se pueden seleccionar directamente con ratón o teclado. El primer puerto fija el origen y el segundo define si se trata de un cruce interno (mismo equipo) o de un enlace externo (otro equipo). La conexión no se guarda hasta pulsar **Guardar conexión**. `Esc` cancela la selección pendiente.
+- El plano permite mover equipos, arrastrar el fondo para desplazarse, acercar o alejar entre 55 % y 170 %, ajustar el contenido al área visible y usar `Ctrl`/`⌘` + rueda sobre el plano para cambiar el zoom alrededor del cursor.
 - El color del indicador distingue puerto sin conexión documentada, conexión registrada y cruce interno pendiente. La información emergente indica el nombre del puerto y su estado documental. En equipos con más de seis puertos, el resto se selecciona desde el inspector y el directorio.
 - El inspector permite editar, confirmar/marcar pendiente y eliminar cruces internos; también permite eliminar enlaces externos manuales. Los enlaces importados se mantienen como solo lectura y no se borran desde el laboratorio.
 - La API impide reutilizar puertos en dos conexiones manuales externas o en una combinación de enlace manual externo y cruce interno. Los enlaces importados no se alteran ni se bloquean durante la carga; deben revisarse como fuente documental y cualquier discrepancia se valida antes de intervenir físicamente.
@@ -126,6 +131,19 @@ El laboratorio es una herramienta de documentación y simulación visual; no sus
 Esta entrega está preparada para pruebas locales y documentación controlada, no para exposición pública ni operación productiva. El proyecto base no implementa autenticación/autorización; por tanto, no se deben introducir datos operativos reales ni publicar el servicio en Internet. No hay una suite de migraciones Alembic activa: el esquema se inicializa con SQLAlchemy y conserva el mecanismo de compatibilidad existente. Antes de producción se requieren autenticación con roles, auditoría integral, migraciones versionadas y pruebas de restauración de respaldos.
 
 La distribución del plano se guarda en el navegador del equipo mediante `localStorage`; no se sincroniza entre usuarios ni navegadores. La selección de puerto desde el plano es una ayuda de documentación, no una prueba de continuidad óptica.
+
+La matriz de brechas y la arquitectura recomendada están documentadas en [PLATFORM_AUDIT.md](./PLATFORM_AUDIT.md). Esta iteración no añade autenticación, catálogo de perfiles físicos ni auditoría integral y no habilita uso productivo.
+
+## Estructura modular del frontend
+
+- `hub-api.js`: acceso HTTP y operaciones de persistencia.
+- `hub-graph.js` y `hub-render.js`: construcción de topología, recorridos y representación del grafo.
+- `hub-rack.js`: componentes SVG esquemáticos y renderizado de perfiles frontales configurados.
+- `device-panel-profile.js`: estado, edición y validación del perfil frontal.
+- `cabling-workspace.js`: plano interactivo y flujos de cableado.
+- `hub-ui.js`: coordinación de la pantalla principal y conexión entre módulos.
+
+Los perfiles frontales son configuración por equipo, no un catálogo de fabricante. La referencia guardada identifica la procedencia que verificó el operador; no convierte el diagrama en un plano físico certificado.
 
 ## Inicio local rápido en Windows
 

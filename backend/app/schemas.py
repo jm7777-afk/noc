@@ -58,6 +58,26 @@ class NodeCreate(BaseModel):
     technical: NodeTechnicalUpdate = Field(default_factory=NodeTechnicalUpdate)
 
 
+class NodeUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    external_id: str | None = Field(default=None, min_length=1, max_length=120)
+    label: str | None = Field(default=None, max_length=120)
+    feeders: list[str] | None = Field(default=None, max_length=100)
+
+
+class PanelProfileSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    label: str = Field(min_length=1, max_length=80)
+    port_keys: list[str] = Field(min_length=1, max_length=256)
+
+
+class NodePanelProfileUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    profile_name: str = Field(min_length=1, max_length=120)
+    source_reference: str = Field(min_length=1, max_length=300)
+    sections: list[PanelProfileSection] = Field(min_length=1, max_length=32)
+
+
 class EdgeOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
     id: str

@@ -8,6 +8,8 @@ import {
   createPort,
   createProject as createNocProject,
   deleteManualEdge,
+  deleteNode,
+  deleteNodePanelProfile,
   deletePort,
   fetchEdges,
   fetchFeeders,
@@ -19,12 +21,15 @@ import {
   updatePort,
   updatePortsBulk,
   updateNodeTechnical,
+  updateNode,
+  updateNodePanelProfile,
   updateProject,
-} from "./hub-api.js?v=20261214";
+} from "./hub-api.js?v=20261210-v3-7";
 import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261225";
 import { renderGraph } from "./hub-render.js?v=20261225";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
-import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261225";
+import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261210-v3-8";
+import { createDevicePanelProfileEditor } from "./device-panel-profile.js?v=20261210-v3-1";
 
 const byId = id => document.getElementById(id);
 const els = {
@@ -83,6 +88,11 @@ const els = {
   deviceModalPanel: document.querySelector(".device-detail-modal"),
   deviceExpand: byId("btn-device-expand"),
   deviceTechnicalForm: byId("device-technical-form"),
+  deviceIdentityForm: byId("device-identity-form"),
+  devicePanelProfileForm: byId("device-panel-profile-form"),
+  deviceProfileSectionLabel: byId("device-profile-section-label"),
+  deviceProfileSectionPorts: byId("device-profile-section-ports"),
+  devicePanelProfileSections: byId("device-panel-profile-sections"),
   deviceDetailTitle: byId("device-detail-title"),
   deviceRouteTrace: byId("device-route-trace"),
   deviceDetailRender: byId("device-detail-render"),
@@ -1400,6 +1410,7 @@ function setFrontZoom(value) {
     showBuffers: els.deviceBufferMode.value === "on",
     focusedPorts: focusedPort ? [focusedPort] : [],
     selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    ports: devicePorts,
     onPortSelect: handleFrontPortSelect,
   });
 }
@@ -1863,6 +1874,7 @@ async function openDeviceDetail() {
   const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
   if (!node) return;
 
+  devicePorts = [];
   els.deviceDetailTitle.textContent = `${node.external_id} · ${node.layer}`;
   deviceZoom = 1;
   byId("btn-device-zoom-reset").textContent = "100%";
@@ -1877,6 +1889,15 @@ async function openDeviceDetail() {
     onPortSelect: handleFrontPortSelect,
   });
   const technical = node.meta?.technical || {};
+  const identity = {
+    external_id: node.external_id,
+    label: node.label === node.external_id ? "" : node.label,
+    feeders: (node.feeders || []).join(", "),
+  };
+  for (const field of els.deviceIdentityForm.elements) {
+    if (field.name) field.value = identity[field.name] || "";
+  }
+  devicePanelProfileEditor.setDevice(node, devicePorts);
   for (const field of els.deviceTechnicalForm.elements) {
     if (field.name) field.value = technical[field.name] || "";
   }
@@ -1886,11 +1907,21 @@ async function openDeviceDetail() {
     els.devicePortList.querySelector(".port-search-match")?.scrollIntoView({ block: "nearest" });
     populateManualLinkForm(node, devicePorts);
     renderSlotPortGuide(node);
+    devicePanelProfileEditor.setDevice(node, devicePorts);
+    renderDeviceFront(els.deviceDetailRender, node, {
+      zoom: deviceZoom,
+      showBuffers: els.deviceBufferMode.value === "on",
+      focusedPorts: focusedPort ? [focusedPort] : [],
+      selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+      ports: devicePorts,
+      onPortSelect: handleFrontPortSelect,
+    });
   } catch (error) {
     console.error(error);
     toast(`No se pudieron cargar los puertos: ${error.message}`, 5000);
     devicePorts = [];
     renderDevicePorts(devicePorts, node);
+    devicePanelProfileEditor.setDevice(node, devicePorts);
   }
   els.deviceDetailSummary.replaceChildren();
   for (const [label, value] of getDeviceFrontSummary(node)) {
@@ -2446,6 +2477,60 @@ async function saveDeviceTechnical(event) {
   }
 }
 
+async function saveDeviceIdentity(event) {
+  event.preventDefault();
+  const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
+  if (!node) return;
+  const values = Object.fromEntries(new FormData(els.deviceIdentityForm).entries());
+  values.feeders = String(values.feeders || "").split(",").map(value => value.trim()).filter(Boolean);
+  try {
+    const updated = await updateNode(currentProjectId, node.id, values);
+    selectedNodeId = updated.external_id;
+    if (await loadData()) {
+      render();
+      await openDeviceDetail();
+      toast(`Datos del equipo guardados: ${updated.external_id}`);
+    }
+  } catch (error) {
+    console.error(error);
+    toast(`No se pudieron guardar los datos del equipo: ${error.message}`, 5000);
+  }
+}
+
+async function deleteSelectedDevice() {
+  const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
+  if (!node || !window.confirm(`¿Eliminar ${node.external_id}? Esta acción no se puede deshacer.`)) return;
+  try {
+    await deleteNode(currentProjectId, node.id);
+    selectedNodeId = null;
+    els.deviceModal.classList.add("hidden");
+    setDeviceExpanded(false);
+    if (await loadData()) toast(`Equipo eliminado: ${node.external_id}`);
+  } catch (error) {
+    console.error(error);
+    toast(`No se pudo eliminar el equipo: ${error.message}`, 5000);
+  }
+}
+
+const devicePanelProfileEditor = createDevicePanelProfileEditor({
+  form: els.devicePanelProfileForm,
+  sectionLabelInput: els.deviceProfileSectionLabel,
+  sectionPortsSelect: els.deviceProfileSectionPorts,
+  sectionsContainer: els.devicePanelProfileSections,
+  resetButton: byId("device-panel-profile-reset"),
+  updateProfile: (node, profile) => updateNodePanelProfile(currentProjectId, node.id, profile),
+  deleteProfile: node => deleteNodePanelProfile(currentProjectId, node.id),
+  afterChange: async (updated, message) => {
+    selectedNodeId = updated.external_id;
+    if (await loadData()) {
+      render();
+      await openDeviceDetail();
+      toast(message);
+    }
+  },
+  toast,
+});
+
 async function saveNocProfile(event) {
   event.preventDefault();
   const values = Object.fromEntries(new FormData(els.nocProfileForm).entries());
@@ -2610,6 +2695,10 @@ els.deviceExpand.addEventListener("click", () => {
   setDeviceExpanded(!els.deviceModalPanel.classList.contains("expanded"));
 });
 els.deviceTechnicalForm.addEventListener("submit", saveDeviceTechnical);
+els.deviceIdentityForm.addEventListener("submit", saveDeviceIdentity);
+byId("device-profile-add-section").addEventListener("click", () => devicePanelProfileEditor.addSection());
+byId("device-panel-profile-reset").addEventListener("click", () => devicePanelProfileEditor.remove());
+byId("btn-delete-device").addEventListener("click", deleteSelectedDevice);
 byId("btn-device-zoom-in").addEventListener("click", () => setFrontZoom(deviceZoom + .2));
 byId("btn-device-zoom-out").addEventListener("click", () => setFrontZoom(deviceZoom - .2));
 byId("btn-device-zoom-reset").addEventListener("click", () => setFrontZoom(1));

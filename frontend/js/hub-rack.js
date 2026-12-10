@@ -67,9 +67,9 @@ function isReportedAnomaly(node) {
   return state.hasDamaged || state.hasVacant || state.hasSegmented || state.darkCount > 0;
 }
 
-function drawDeviceBase(svg, node, subtitle) {
+function drawDeviceBase(svg, node, subtitle, height = FRONT_HEIGHT) {
   svg.appendChild(svgElement("rect", {
-    x: 12, y: 12, width: 956, height: 336, rx: 9, class: "front-frame",
+    x: 12, y: 12, width: 956, height: height - 24, rx: 9, class: "front-frame",
   }));
   svg.appendChild(svgElement("rect", {
     x: 24, y: 24, width: 932, height: 34, rx: 4, class: "front-header",
@@ -82,7 +82,7 @@ function drawDeviceBase(svg, node, subtitle) {
     cx: 828, cy: 41, r: 5, class: `front-status-led${reportedAnomaly ? " reported" : ""}`,
   }));
   appendText(svg, 840, 44, reportedAnomaly ? "REVISAR DATO DEL EXCEL" : "SIN TELEMETRÍA", "front-status");
-  for (const [x, y] of [[31, 31], [949, 31], [31, 329], [949, 329]]) {
+  for (const [x, y] of [[31, 31], [949, 31], [31, height - 31], [949, height - 31]]) {
     svg.appendChild(svgElement("circle", { cx: x, cy: y, r: 2.5, class: "rack-svg-screw" }));
   }
 }
@@ -133,18 +133,25 @@ function drawOltFront(svg, node, focusedPorts = []) {
   appendText(svg, 48, 247, "NO DISPONIBLE", "front-small-label");
   appendText(svg, 48, 292, "CHASIS", "front-small-label");
 
-  appendText(svg, 126, 78, "BAHÍAS DE TARJETA · LA OCUPACIÓN SE INFIERA SOLO DEL EXCEL", "front-section-label");
-  const configuredSlots = new Set((node.meta?.slots || []).map(normalizeSlot).filter(Boolean));
+  appendText(svg, 126, 78, "SLOTS Y PUERTOS REFERENCIADOS EN EL EXCEL", "front-section-label");
   const allPorts = node.meta?.ports || [];
-  for (let index = 1; index <= 19; index += 1) {
-    const x = 126 + (index - 1) * 43;
-    const configured = configuredSlots.has(index);
-    const slotPorts = allPorts.filter(port => normalizeSlot(port.slot) === index);
-    const card = svgElement("g", { class: `front-slot${configured ? " configured" : ""}` });
-    card.appendChild(svgElement("title", {}, `Slot ${index}: ${configured ? `${slotPorts.length} puertos PON registrados` : "sin referencia de tarjeta en la hoja"}`));
-    card.appendChild(svgElement("rect", { x, y: 88, width: 38, height: 228, rx: 3, class: "front-slot-body" }));
-    appendText(card, x + 19, 105, String(index).padStart(2, "0"), "front-slot-index", { "text-anchor": "middle" });
-    if (configured) {
+  const slots = [...new Set([
+    ...(node.meta?.slots || []),
+    ...allPorts.map(port => port.slot),
+  ].map(normalizeSlot).filter(slot => slot !== null))].sort((a, b) => a - b);
+  const visibleSlots = slots.slice(0, 19);
+  const cardWidth = visibleSlots.length
+    ? Math.min(64, (826 - (visibleSlots.length - 1) * 4) / visibleSlots.length)
+    : 38;
+  const stride = cardWidth + 4;
+  visibleSlots.forEach((slot, index) => {
+    const x = 126 + index * stride;
+    const slotPorts = allPorts.filter(port => normalizeSlot(port.slot) === slot);
+    const card = svgElement("g", { class: `front-slot${slotPorts.length ? " configured" : ""}` });
+    card.appendChild(svgElement("title", {}, `Slot ${slot}: ${slotPorts.length} puertos PON registrados`));
+    card.appendChild(svgElement("rect", { x, y: 88, width: cardWidth, height: 216, rx: 3, class: "front-slot-body" }));
+    appendText(card, x + cardWidth / 2, 105, String(slot).padStart(2, "0"), "front-slot-index", { "text-anchor": "middle" });
+    if (slotPorts.length) {
       svg.appendChild(card);
       for (let port = 0; port < Math.min(slotPorts.length, 16); port += 1) {
         const row = Math.floor(port / 2);
@@ -155,7 +162,7 @@ function drawOltFront(svg, node, focusedPorts = []) {
         const isFocused = focusedPorts.some(target => (
           target.source_cell && target.source_cell === slotPorts[port].source_cell
         ) || (
-          normalizeSlot(target.slot) === index
+          normalizeSlot(target.slot) === slot
           && String(target.pon) === String(slotPorts[port].pon)
           && String(target.port) === String(slotPorts[port].port)
         ));
@@ -171,21 +178,63 @@ function drawOltFront(svg, node, focusedPorts = []) {
         makePortInteractive(
           connector,
           `olt-${portSlug(slotPorts[port].slot)}-${portSlug(slotPorts[port].pon)}-${portSlug(slotPorts[port].port)}`,
-          `Slot ${index} · PON ${slotPorts[port].pon}:${slotPorts[port].port}`,
+          `Slot ${slot} · PON ${slotPorts[port].pon}:${slotPorts[port].port}`,
         );
-        connector.appendChild(svgElement("title", {}, `Slot ${index}, PON ${slotPorts[port].pon}:${slotPorts[port].port}${isFocused ? " · Puerto buscado" : ""} · ${feeder}`));
+        connector.appendChild(svgElement("title", {}, `Slot ${slot}, PON ${slotPorts[port].pon}:${slotPorts[port].port}${isFocused ? " · Puerto buscado" : ""} · ${feeder}`));
         svg.appendChild(connector);
       }
-      appendText(svg, x + 19, 301, `${slotPorts.length} PON`, "front-slot-count", { "text-anchor": "middle" });
+      if (slotPorts.length > 16) {
+        appendText(svg, x + cardWidth / 2, 285, `+${slotPorts.length - 16}`, "front-slot-count", { "text-anchor": "middle" });
+      }
+      appendText(svg, x + cardWidth / 2, 301, `${slotPorts.length} PON`, "front-slot-count", { "text-anchor": "middle" });
     } else {
-      appendText(card, x + 19, 201, "SIN", "front-empty-label", { "text-anchor": "middle" });
-      appendText(card, x + 19, 213, "DATO", "front-empty-label", { "text-anchor": "middle" });
+      appendText(card, x + cardWidth / 2, 201, "SIN", "front-empty-label", { "text-anchor": "middle" });
+      appendText(card, x + cardWidth / 2, 213, "PON", "front-empty-label", { "text-anchor": "middle" });
       svg.appendChild(card);
     }
+  });
+  if (!visibleSlots.length) {
+    appendText(svg, 126, 138, "No hay slots referenciados en los datos importados.", "front-display-subtext");
   }
-  drawManualPortStrip(svg, node, 126, 320, 30);
-  if (node.meta?.custom_ports?.length) appendText(svg, 38, 329, "MANUALES", "front-small-label");
-  appendText(svg, 38, 337, `${configuredSlots.size} slots referenciados · ${allPorts.length} PON · ${node.meta?.custom_ports?.length || 0} manuales · sin lectura de estado`, "front-footer");
+  drawManualPortStrip(svg, node, 126, 310, 30);
+  if (node.meta?.custom_ports?.length) appendText(svg, 38, 319, "MANUALES", "front-small-label");
+  const portsWithoutSlot = allPorts.filter(port => normalizeSlot(port.slot) === null).length;
+  const overflow = slots.length - visibleSlots.length;
+  appendText(svg, 38, 337, `${slots.length} slots referenciados · ${allPorts.length} PON · ${portsWithoutSlot} sin slot · ${overflow} fuera de vista · ${node.meta?.custom_ports?.length || 0} manuales · sin telemetría`, "front-footer");
+}
+
+function getEdfaPortRows(node) {
+  const banks = new Map();
+  (node.meta?.coms || []).forEach((value, index) => {
+    const match = String(value).match(/COM\s*(\d+)\s*:\s*(\d+)/i);
+    const bank = match ? `COM ${match[1]}` : "COM sin clasificar";
+    if (!banks.has(bank)) banks.set(bank, []);
+    banks.get(bank).push({
+      value,
+      index,
+      number: match ? match[2] : String(index + 1),
+      portKey: match ? `com-${match[1]}-${match[2]}` : `com-${index + 1}`,
+    });
+  });
+  return [...banks.entries()].flatMap(([bank, ports]) => {
+    const rows = [];
+    for (let start = 0; start < ports.length; start += 16) {
+      rows.push({
+        bank,
+        start,
+        ports: ports.slice(start, start + 16),
+      });
+    }
+    return rows;
+  });
+}
+
+function edfaManualPortsY(node) {
+  return Math.max(310, 82 + getEdfaPortRows(node).length * 64 + 8);
+}
+
+function edfaFrontHeight(node) {
+  return Math.max(FRONT_HEIGHT, edfaManualPortsY(node) + 54);
 }
 
 function drawEdfaFront(svg, node) {
@@ -196,9 +245,7 @@ function drawEdfaFront(svg, node) {
     const x = 49 + (index % 2) * 84;
     const y = 110 + Math.floor(index / 2) * 24;
     const label = `${input.olt} · S${input.slot}/P${input.pon}`;
-    const portKey = `pon-in-${input.slot}-${input.pon}`;
     const group = svgElement("g", { class: "front-pon-input" });
-    makePortInteractive(group, portKey, label);
     group.appendChild(svgElement("title", {}, `${label} · entrada óptica EDFA`));
     group.appendChild(svgElement("rect", { x, y, width: 78, height: 18, rx: 3, class: "front-pon-input-body front-pon-input-body--azul" }));
     group.appendChild(svgElement("circle", { cx: x + 7, cy: y + 9, r: 3, class: "front-pon-input-led" }));
@@ -210,36 +257,26 @@ function drawEdfaFront(svg, node) {
   appendText(svg, 50, 260, "NO DISPONIBLE", "front-display-subtext");
   appendText(svg, 50, 291, "PWR  ·  ALM  ·  OPT", "front-small-label");
 
-  const ports = node.meta?.coms || [];
-  const banks = [
-    { prefix: "COM 1:", title: "SALIDAS COM 1 · VERDE" },
-    { prefix: "COM 2:", title: "SALIDAS COM 2 · VERDE" },
-  ];
-  banks.forEach((bank, bankIndex) => {
-    const y = 82 + bankIndex * 119;
-    appendText(svg, 254, y + 13, bank.title, "front-section-label");
-    svg.appendChild(svgElement("rect", { x: 247, y: y + 20, width: 705, height: 94, rx: 4, class: "front-port-bank" }));
-    const bankPorts = ports.filter(port => port.startsWith(bank.prefix));
-    for (let index = 0; index < 16; index += 1) {
-      const x = 258 + index * 42;
-      const port = bankPorts[index];
-      if (port) {
-        const portNumber = port.slice(bank.prefix.length);
-        const com = port.match(/COM\s*(\d+)\s*:\s*(\d+)/i);
-        drawConnector(svg, x, y + 34, portNumber, {
-          description: `${port} · puerto registrado en el Excel`,
-          portKey: com ? `com-${com[1]}-${com[2]}` : `com-${ports.indexOf(port) + 1}`,
-          portLabel: port,
-          connectorClass: "front-connector--verde",
-        });
-      } else {
-        svg.appendChild(svgElement("rect", { x, y: y + 34, width: 25, height: 35, rx: 3, class: "front-connector-body empty" }));
-        appendText(svg, x + 12, y + 54, "—", "front-empty-label", { "text-anchor": "middle" });
-      }
-    }
+  const rows = getEdfaPortRows(node);
+  rows.forEach((row, rowIndex) => {
+    const y = 82 + rowIndex * 64;
+    const first = row.start + 1;
+    const last = row.start + row.ports.length;
+    appendText(svg, 254, y + 13, `${row.bank} · SALIDAS ${first}–${last}`, "front-section-label");
+    svg.appendChild(svgElement("rect", { x: 247, y: y + 20, width: 705, height: 42, rx: 4, class: "front-port-bank" }));
+    row.ports.forEach((port, index) => {
+      drawConnector(svg, 258 + index * 42, y + 22, port.number, {
+        description: `${port.value} · puerto registrado en el Excel`,
+        portKey: port.portKey,
+        portLabel: port.value,
+        connectorClass: "front-connector--verde",
+      });
+    });
   });
-  drawManualPortStrip(svg, node, 258, 318, 24);
-  appendText(svg, 250, 337, `${ports.length} puertos COM · ${node.meta?.custom_ports?.length || 0} manuales · estado operativo no conectado`, "front-footer");
+  if (!rows.length) appendText(svg, 254, 111, "No hay puertos COM referenciados en los datos importados.", "front-display-subtext");
+  const manualY = edfaManualPortsY(node);
+  drawManualPortStrip(svg, node, 258, manualY, 24);
+  appendText(svg, 250, manualY + 27, `${node.meta?.coms?.length || 0} puertos COM referenciados · ${node.meta?.custom_ports?.length || 0} manuales · sin telemetría`, "front-footer");
 }
 
 function drawChassisFront(svg, node) {
@@ -355,15 +392,77 @@ function drawOdfFront(svg, node, showBuffers) {
   appendText(svg, 40, 337, `${rows.length} filas de distribución · ${customPorts.length} puertos manuales · ${node.anomalies?.darkCount || 0} celdas OSCURO declaradas`, "front-footer");
 }
 
+function getConfiguredPanelSections(ports, profile) {
+  const portsByKey = new Map(ports.map(port => [port.port_key, port]));
+  const assigned = new Set();
+  const sections = (profile.sections || []).map(section => ({
+    label: section.label,
+    ports: section.port_keys.map(key => portsByKey.get(key)).filter(Boolean),
+  })).filter(section => section.ports.length);
+  for (const section of sections) {
+    for (const port of section.ports) assigned.add(port.port_key);
+  }
+  const ungrouped = ports.filter(port => !assigned.has(port.port_key));
+  if (ungrouped.length) sections.push({ label: "Puertos sin grupo", ports: ungrouped });
+  return sections;
+}
+
+function configuredPanelProfileHeight(sections) {
+  const sectionHeight = sections.reduce(
+    (height, section) => height + 46 + Math.ceil(section.ports.length / 6) * 24,
+    0,
+  );
+  return Math.max(FRONT_HEIGHT, 140 + sectionHeight);
+}
+
+function drawConfiguredPanelProfile(svg, node, sections, profile) {
+  const columns = 6;
+  const cellWidth = 148;
+  const cellHeight = 24;
+  let nextY = 108;
+  for (const section of sections) {
+    const rows = Math.ceil(section.ports.length / columns);
+    const blockHeight = 28 + rows * cellHeight + 10;
+    svg.appendChild(svgElement("rect", {
+      x: 34, y: nextY, width: 912, height: blockHeight, rx: 5, class: "front-port-bank",
+    }));
+    const portCount = section.ports.length === 1 ? "1 puerto" : `${section.ports.length} puertos`;
+    appendText(svg, 46, nextY + 18, `${section.label} · ${portCount}`, "front-section-label");
+    section.ports.forEach((port, index) => {
+      const x = 44 + (index % columns) * cellWidth;
+      const y = nextY + 30 + Math.floor(index / columns) * cellHeight;
+      const override = node.meta?.port_overrides?.[port.port_key] || {};
+      const label = override.alias || port.alias || port.label;
+      const cell = svgElement("g", { class: "front-profile-port" });
+      makePortInteractive(cell, port.port_key, label);
+      cell.appendChild(svgElement("title", {}, `${label} · ${section.label}`));
+      cell.appendChild(svgElement("rect", {
+        x, y, width: cellWidth - 8, height: 19, rx: 3, class: "front-profile-port-body",
+      }));
+      appendText(cell, x + 7, y + 13, String(label).slice(0, 20), "front-profile-port-label");
+      svg.appendChild(cell);
+    });
+    nextY += blockHeight + 8;
+  }
+  appendText(svg, 40, nextY + 4, `Referencia verificada: ${profile.source_reference}`, "front-display-subtext");
+}
+
 export function renderDeviceFront(container, node, options = {}) {
   const svg = document.createElementNS(SVG_NS, "svg");
-  svg.setAttribute("viewBox", `0 0 ${FRONT_WIDTH} ${FRONT_HEIGHT}`);
+  const profile = node.meta?.panel_profile;
+  const usePanelProfile = Boolean(profile?.sections?.length && Array.isArray(options.ports) && options.ports.length);
+  const panelSections = usePanelProfile ? getConfiguredPanelSections(options.ports, profile) : [];
+  const configuredProfile = panelSections.length > 0;
+  const height = configuredProfile
+    ? configuredPanelProfileHeight(panelSections)
+    : node.layer === "EDFA" ? edfaFrontHeight(node) : FRONT_HEIGHT;
+  svg.setAttribute("viewBox", `0 0 ${FRONT_WIDTH} ${height}`);
   svg.setAttribute("role", "group");
   svg.setAttribute("aria-label", `Vista frontal detallada esquemática de ${node.external_id}`);
   svg.classList.add("rack-front-svg", `front-${node.layer.toLowerCase()}`);
   if (options.zoom) {
     svg.style.width = `${FRONT_WIDTH * options.zoom}px`;
-    svg.style.height = `${FRONT_HEIGHT * options.zoom}px`;
+    svg.style.height = `${height * options.zoom}px`;
   }
 
   const captions = {
@@ -372,8 +471,14 @@ export function renderDeviceFront(container, node, options = {}) {
     CHASIS: "distribuidor pasivo · entradas, relación y salidas",
     ODF: "panel de distribución · bandejas y mapa de fibras",
   };
-  drawDeviceBase(svg, node, captions[node.layer] || "vista del equipo");
-  if (node.layer === "OLT") drawOltFront(svg, node, options.focusedPorts || []);
+  drawDeviceBase(
+    svg,
+    node,
+    usePanelProfile ? `Perfil configurado · ${profile.profile_name}` : captions[node.layer] || "vista del equipo",
+    height,
+  );
+  if (configuredProfile) drawConfiguredPanelProfile(svg, node, panelSections, profile);
+  else if (node.layer === "OLT") drawOltFront(svg, node, options.focusedPorts || []);
   else if (node.layer === "EDFA") drawEdfaFront(svg, node);
   else if (node.layer === "CHASIS") drawChassisFront(svg, node);
   else drawOdfFront(svg, node, options.showBuffers);

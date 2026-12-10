@@ -1,7 +1,9 @@
+import { renderDeviceFront } from "./hub-rack.js?v=20261210-v3-8";
+
 const $ = id => document.getElementById(id);
 const localApi = `${location.protocol}//${location.hostname}:8000/api/v1`;
 const API = window.NOC_API_BASE || (location.port === '5500' ? localApi : `${location.origin}/api/v1`);
-const state = { projectId: '', nodes: [], edges: [], internals: [], selectedNode: '', activeView: 'topology', tool: 'select', positions: {}, dragging: null, connectFirst: '', pendingPort: null };
+const state = { projectId: '', nodes: [], edges: [], internals: [], selectedNode: '', activeView: 'topology', tool: 'select', positions: {}, dragging: null, panning: null, connectFirst: '', pendingPort: null, zoom: 1, canvasSize: { width: 760, height: 560 } };
 const baseSections = ['.page-heading', '.kpi-grid', '.workspace', '.app-footer'];
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 async function api(path, options = {}) {
@@ -13,6 +15,7 @@ function projectId() { return $('noc-selector')?.value || ''; }
 function showView(view) {
   state.activeView = view;
   const isCabling = view === 'cabling';
+  if (!isCabling && $('cabling-front-modal').open) $('cabling-front-modal').close();
   baseSections.forEach(selector => document.querySelectorAll(selector).forEach(el => el.classList.toggle('hidden', isCabling)));
   $('cabling-workspace').classList.toggle('hidden', !isCabling);
   document.querySelectorAll('.primary-nav [data-view]').forEach(button => {
@@ -20,6 +23,22 @@ function showView(view) {
     if (button.dataset.view === view) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
   });
   if (isCabling) load().catch(error => toast(error.message));
+}
+let frontPanelReturnFocus = null;
+function openFrontPanel(node) {
+  const modal = $('cabling-front-modal');
+  $('cabling-front-title').textContent = `${node.external_id} · ${node.layer}`;
+  frontPanelReturnFocus = document.activeElement;
+  renderDeviceFront($('cabling-front-render'), node, {
+    showBuffers: true,
+    ports: node.ports || [],
+    onPortSelect: selection => {
+      const selectedNode = state.nodes.find(item => item.external_id === selection.nodeId);
+      if (selectedNode) selectCanvasPort(selectedNode.id, selection.portKey);
+    },
+  });
+  if (!modal.open) modal.showModal();
+  $('cabling-front-close').focus();
 }
 function toast(message) {
   const node = $('toast'); if (!node) return;
@@ -45,6 +64,26 @@ function renderAll() { renderDirectory(); renderCanvas(); populateForm(); render
 function layoutKey() { return `ftth-cabling-layout:${state.projectId}`; }
 function loadPositions() { try { state.positions = JSON.parse(localStorage.getItem(layoutKey()) || '{}') || {}; } catch { state.positions = {}; } }
 function savePositions() { try { localStorage.setItem(layoutKey(), JSON.stringify(state.positions)); } catch {} }
+function applyCanvasZoom() {
+  const svg=$('cabling-svg');
+  svg.style.width=`${state.canvasSize.width*state.zoom}px`;
+  svg.style.height=`${state.canvasSize.height*state.zoom}px`;
+  svg.style.minWidth='0';
+  svg.style.minHeight='0';
+  $('cabling-zoom-reset').textContent=`${Math.round(state.zoom*100)}%`;
+}
+function setCanvasZoom(value, focalPoint) {
+  const canvas=$('cabling-canvas'),previous=state.zoom;
+  const next=Math.min(1.7,Math.max(.55,value));
+  if(next===previous)return;
+  const anchor=focalPoint||{x:canvas.clientWidth/2,y:canvas.clientHeight/2};
+  const contentX=canvas.scrollLeft+anchor.x,contentY=canvas.scrollTop+anchor.y;
+  state.zoom=next;
+  applyCanvasZoom();
+  const ratio=next/previous;
+  canvas.scrollLeft=contentX*ratio-anchor.x;
+  canvas.scrollTop=contentY*ratio-anchor.y;
+}
 function updateToolButtons() { document.querySelectorAll('[data-tool]').forEach(button => button.classList.toggle('active', button.dataset.tool === state.tool)); }
 function renderDirectory() {
   const groups = ['OLT','EDFA','CHASIS','ODF'];
@@ -113,7 +152,9 @@ function renderCanvas(filter = 'all') {
   nodes.forEach((node,index) => positions.set(node.id,nodePosition(node,index)));
   const maxX = Math.max(760, ...[...positions.values()].map(p=>p.x+185));
   const maxY = Math.max(500, ...[...positions.values()].map(p=>p.y+175));
-  svg.setAttribute('viewBox', `0 0 ${maxX+50} ${maxY+45}`); svg.setAttribute('width', maxX+50); svg.setAttribute('height', maxY+45);
+  state.canvasSize={width:maxX+50,height:maxY+45};
+  svg.setAttribute('viewBox', `0 0 ${state.canvasSize.width} ${state.canvasSize.height}`);
+  svg.setAttribute('width', state.canvasSize.width); svg.setAttribute('height', state.canvasSize.height);
   state.edges.filter(edge => filter === 'all' || filter === 'external').forEach(edge => {
     const a=positions.get(edge.from_node), b=positions.get(edge.to_node); if(!a||!b)return;
     const path=svgEl('path',{d:`M ${a.x+165} ${a.y+58} C ${a.x+205} ${a.y+58}, ${b.x-35} ${b.y+58}, ${b.x} ${b.y+58}`,class:'cabling-link'}); svg.append(path);
@@ -148,6 +189,7 @@ function renderCanvas(filter = 'all') {
       state.selectedNode=node.id; renderAll();
     });
     group.addEventListener('keydown',event=>{if(event.key==='Enter'||event.key===' '){event.preventDefault();state.selectedNode=node.id;renderAll();}});
+    group.addEventListener('dblclick',event=>{event.preventDefault();openFrontPanel(node);});
     group.addEventListener('pointerdown',event=>{
       if(state.tool!=='select') return;
       const rect=svg.getBoundingClientRect(); const scaleX=(svg.viewBox.baseVal.width||maxX+50)/rect.width; const scaleY=(svg.viewBox.baseVal.height||maxY+45)/rect.height;
@@ -163,6 +205,7 @@ function renderCanvas(filter = 'all') {
     group.addEventListener('pointerup',()=>{if(state.dragging?.id===node.id){if(state.dragging.moved){savePositions();state.selectedNode=node.id;renderAll();}state.dragging=null;}});
     svg.append(group);
   });
+  applyCanvasZoom();
   $('cabling-counts').textContent=`${nodes.length} equipos · ${state.edges.length} enlaces externos · ${state.internals.length} cruces internos`;
   const selected=nodes.find(node=>node.id===state.selectedNode); $('cabling-selection').textContent=selected?`Seleccionado: ${nodeName(selected)}`:'Selecciona un equipo para inspeccionarlo';
 }
@@ -170,7 +213,12 @@ function fillSelect(select, options, selected) { select.innerHTML=options.map(op
 function populateForm() {
   const source=$('cabling-source'), target=$('cabling-target'), type=$('cabling-type');
   const options=state.nodes.map(node=>({value:node.id,label:nodeName(node)}));
-  fillSelect(source,options,state.selectedNode); fillSelect(target,options,state.selectedNode);
+  fillSelect(source,options,state.selectedNode);
+  const currentTarget=options.some(option=>option.value===target.value&&option.value!==source.value)?target.value:undefined;
+  const targetSelection=type.value==='external'
+    ? currentTarget||options.find(option=>option.value!==source.value)?.value
+    : state.selectedNode;
+  fillSelect(target,options,targetSelection);
   updatePorts(source.value);
   $('cabling-target-node-wrap').hidden=type.value==='internal';
   $('cabling-status-wrap').hidden=type.value==='external';
@@ -182,7 +230,11 @@ function updateTargetPorts() {
   const node=state.nodes.find(item=>item.id===nodeId); fillSelect($('cabling-target-port'),(node?.ports||[]).map(port=>({value:port.port_key,label:port.alias||port.label})));
 }
 function renderConnections() {
-  const node=state.nodes.find(item=>item.id===state.selectedNode); if(!node){$('cabling-connections').innerHTML='<p class="muted">No hay equipos disponibles.</p>';return;}
+  const node=state.nodes.find(item=>item.id===state.selectedNode);
+  const frontButton=$('cabling-open-front');
+  frontButton.disabled=!node;
+  frontButton.textContent=node?`Abrir panel frontal · ${node.external_id}`:'Abrir panel frontal del equipo';
+  if(!node){$('cabling-connections').innerHTML='<p class="muted">No hay equipos disponibles.</p>';return;}
   const internals=state.internals.filter(row=>row.node_id===node.id); const externals=state.edges.filter(edge=>edge.from_node===node.id||edge.to_node===node.id);
   const cards=[...internals.map(row=>({kind:'internal',row})),...externals.map(row=>({kind:'external',row}))];
   $('cabling-connections').innerHTML=cards.length?cards.map(({kind,row})=>{
@@ -220,14 +272,49 @@ function tracePortRoute() {
   $('cabling-route-result').innerHTML=reachable.length>1?`<strong>${reachable.length} puertos alcanzables · ${links.length} conexiones</strong><br>${parts.map(esc).join('<br>')}<br><br>${links.map(esc).join('<br>')}${edgesWithoutPorts?`<br><br><span>${edgesWithoutPorts} enlace(s) no tienen ambos puertos documentados y no pueden trazarse.</span>`:''}`:'<strong>Sin continuidad registrada.</strong><br>No se encontró otra conexión desde este puerto.'+(edgesWithoutPorts?`<br>${edgesWithoutPorts} enlace(s) no tienen ambos puertos documentados.`:'');
 }
 $('cabling-trace').addEventListener('click',tracePortRoute);
+$('cabling-open-front').addEventListener('click',()=>{const node=state.nodes.find(item=>item.id===state.selectedNode);if(node)openFrontPanel(node);});
+$('cabling-front-close').addEventListener('click',()=>$('cabling-front-modal').close());
+$('cabling-front-modal').addEventListener('click',event=>{if(event.target===$('cabling-front-modal'))$('cabling-front-modal').close();});
+$('cabling-front-modal').addEventListener('close',()=>{const target=frontPanelReturnFocus;frontPanelReturnFocus=null;if(target?.isConnected)target.focus();});
 $('cabling-search')?.addEventListener('input',renderDirectory);
 document.querySelectorAll('[data-tool]').forEach(button=>button.addEventListener('click',()=>{state.tool=button.dataset.tool;state.connectFirst='';state.pendingPort=null;renderCanvas();updateToolButtons();$('cabling-selection').textContent=state.tool==='connect'?'Modo conexión: selecciona equipo origen y destino en el plano; completa los puertos y guarda para confirmar.':'Modo selección: arrastra equipos para organizar el plano.';}));
 $('cabling-reset-layout')?.addEventListener('click',()=>{state.positions={};savePositions();renderCanvas();toast('Distribución del plano restablecida.');});
 $('cabling-refresh').addEventListener('click',()=>load().catch(error=>toast(error.message)));
-$('cabling-fit').addEventListener('click',()=>{$('cabling-canvas').scrollTo({left:0,top:0,behavior:'smooth'});});
+$('cabling-zoom-in').addEventListener('click',()=>setCanvasZoom(state.zoom+.1));
+$('cabling-zoom-out').addEventListener('click',()=>setCanvasZoom(state.zoom-.1));
+$('cabling-zoom-reset').addEventListener('click',()=>setCanvasZoom(1));
+$('cabling-fit').addEventListener('click',()=>{
+  const canvas=$('cabling-canvas');
+  const width=Math.max(1,canvas.clientWidth-24),height=Math.max(1,canvas.clientHeight-24);
+  setCanvasZoom(Math.min(1.7,Math.max(.55,Math.min(width/state.canvasSize.width,height/state.canvasSize.height))));
+  canvas.scrollTo({left:0,top:0,behavior:'smooth'});
+});
+$('cabling-canvas').addEventListener('wheel',event=>{
+  if(!event.ctrlKey&&!event.metaKey)return;
+  event.preventDefault();
+  const bounds=$('cabling-canvas').getBoundingClientRect();
+  setCanvasZoom(state.zoom+(event.deltaY<0?.08:-.08),{x:event.clientX-bounds.left,y:event.clientY-bounds.top});
+},{passive:false});
+$('cabling-canvas').addEventListener('pointerdown',event=>{
+  if(event.button!==0||event.target.closest?.('.cabling-node'))return;
+  const canvas=$('cabling-canvas');
+  state.panning={pointerId:event.pointerId,x:event.clientX,y:event.clientY,left:canvas.scrollLeft,top:canvas.scrollTop};
+  canvas.setPointerCapture?.(event.pointerId);
+  canvas.classList.add('panning');
+});
+$('cabling-canvas').addEventListener('pointermove',event=>{
+  const pan=state.panning;
+  if(!pan||pan.pointerId!==event.pointerId)return;
+  const canvas=$('cabling-canvas');
+  canvas.scrollLeft=pan.left-(event.clientX-pan.x);
+  canvas.scrollTop=pan.top-(event.clientY-pan.y);
+});
+const stopCanvasPan=()=>{$('cabling-canvas').classList.remove('panning');state.panning=null;};
+$('cabling-canvas').addEventListener('pointerup',stopCanvasPan);
+$('cabling-canvas').addEventListener('pointercancel',stopCanvasPan);
 $('nav-cabling').addEventListener('click',()=>showView('cabling'));
 $('nav-topology').addEventListener('click',()=>showView('topology'));
 $('nav-inventory').addEventListener('click',()=>showView('inventory'));
 $('nav-alerts').addEventListener('click',()=>showView('alerts'));
 $('noc-selector').addEventListener('change',()=>{state.pendingPort=null;state.connectFirst='';if(state.activeView==='cabling')load().catch(error=>toast(error.message));});
-document.addEventListener('keydown',event=>{if(event.key==='Escape'&&state.pendingPort){state.pendingPort=null;state.tool='select';renderCanvas();updateToolButtons();$('cabling-selection').textContent='Selección de puerto cancelada.';}});
+document.addEventListener('keydown',event=>{const modal=$('cabling-front-modal');if(event.key==='Escape'&&modal.open){event.preventDefault();modal.close();return;}if(event.key==='Escape'&&state.pendingPort){state.pendingPort=null;state.tool='select';renderCanvas();updateToolButtons();$('cabling-selection').textContent='Selección de puerto cancelada.';}});

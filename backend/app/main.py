@@ -19,6 +19,8 @@ from app.schemas import (
     EdgeOut,
     NodeCreate,
     NodeOut,
+    NodePanelProfileUpdate,
+    NodeUpdate,
     NodePortCreate,
     NodePortUpdate,
     NodePortsBulkUpdate,
@@ -53,7 +55,7 @@ frontend_origins = [
 app.add_middleware(
     CORSMiddleware,
     allow_origins=frontend_origins,
-    allow_methods=["GET", "POST", "PATCH", "DELETE"],
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
     allow_headers=["Content-Type"],
 )
 
@@ -194,6 +196,176 @@ async def create_node(payload: NodeCreate, db: AsyncSession = Depends(get_sessio
 async def get_node(node_id: str, db: AsyncSession = Depends(get_session)):
     node = await crud.get_node(db, node_id)
     if not node: raise HTTPException(404, "Node not found")
+    return node
+
+
+@app.patch("/api/v1/nodes/{node_id}", response_model=NodeOut)
+async def update_node(
+    node_id: str,
+    project_id: str,
+    payload: NodeUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+
+    changes = payload.model_dump(exclude_unset=True)
+    if "external_id" in changes:
+        previous_external_id = node.external_id
+        external_id = (changes["external_id"] or "").strip()
+        if not external_id:
+            raise HTTPException(422, "Equipment ID cannot be empty")
+        duplicate = await db.execute(
+            select(Node.id).where(
+                Node.project_id == project_id,
+                Node.external_id == external_id,
+                Node.id != node.id,
+            )
+        )
+        if duplicate.scalar_one_or_none():
+            raise HTTPException(409, "Equipment ID already exists in this NOC")
+        node.external_id = external_id
+        if "label" not in changes and node.label == previous_external_id:
+            node.label = external_id
+
+    if "label" in changes:
+        node.label = (changes["label"] or "").strip() or node.external_id
+    if "feeders" in changes:
+        node.feeders = sorted({
+            feeder.strip()
+            for feeder in (changes["feeders"] or [])
+            if feeder.strip()
+        })
+
+    node.search_blob = " ".join(
+        [
+            node.external_id,
+            node.label,
+            *(node.feeders or []),
+            json.dumps(node.meta or {}, ensure_ascii=False),
+        ]
+    ).lower()
+    await db.commit()
+    await db.refresh(node)
+    return node
+
+
+@app.delete("/api/v1/nodes/{node_id}", status_code=204)
+async def delete_node(
+    node_id: str,
+    project_id: str,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+
+    edges = await db.execute(
+        select(Edge.id, Edge.is_manual).where(
+            Edge.project_id == project_id,
+            (Edge.from_node == node.id) | (Edge.to_node == node.id),
+        )
+    )
+    cross_connects = await db.execute(
+        select(InternalCrossConnect.id).where(
+            InternalCrossConnect.project_id == project_id,
+            InternalCrossConnect.node_id == node.id,
+        )
+    )
+    edge_rows = edges.all()
+    cross_rows = cross_connects.all()
+    if edge_rows or cross_rows:
+        imported_edges = sum(not is_manual for _, is_manual in edge_rows)
+        raise HTTPException(
+            409,
+            "Equipment has documented connections; remove manual links and cross-connects, "
+            f"and update the source Excel before deleting it ({imported_edges} imported links remain).",
+        )
+
+    await db.delete(node)
+    await db.commit()
+
+
+@app.put("/api/v1/nodes/{node_id}/panel-profile", response_model=NodeOut)
+async def update_node_panel_profile(
+    node_id: str,
+    project_id: str,
+    payload: NodePanelProfileUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+
+    profile_name = payload.profile_name.strip()
+    source_reference = payload.source_reference.strip()
+    sections = [
+        {
+            "label": section.label.strip(),
+            "port_keys": section.port_keys,
+        }
+        for section in payload.sections
+    ]
+    if not profile_name or not source_reference or any(not section["label"] for section in sections):
+        raise HTTPException(422, "Profile name, source reference, and section labels cannot be empty")
+
+    section_labels = [section["label"].casefold() for section in sections]
+    if len(set(section_labels)) != len(section_labels):
+        raise HTTPException(422, "Panel section labels must be unique")
+    port_keys = [key for section in sections for key in section["port_keys"]]
+    if len(set(port_keys)) != len(port_keys):
+        raise HTTPException(422, "A port can only be assigned to one panel section")
+
+    known_ports = {port["port_key"] for port in list_node_ports(node)}
+    if any(key not in known_ports for key in port_keys):
+        raise HTTPException(422, "Panel profile contains a port that does not exist on this equipment")
+
+    meta = dict(node.meta or {})
+    meta["panel_profile"] = {
+        "version": 1,
+        "profile_name": profile_name,
+        "source_reference": source_reference,
+        "sections": sections,
+    }
+    node.meta = meta
+    node.search_blob = " ".join(
+        [
+            node.external_id,
+            node.label,
+            *(node.feeders or []),
+            json.dumps(meta, ensure_ascii=False),
+        ]
+    ).lower()
+    await db.commit()
+    await db.refresh(node)
+    return node
+
+
+@app.delete("/api/v1/nodes/{node_id}/panel-profile", response_model=NodeOut)
+async def delete_node_panel_profile(
+    node_id: str,
+    project_id: str,
+    db: AsyncSession = Depends(get_session),
+):
+    node = await crud.get_project_node(db, project_id, node_id)
+    if not node:
+        raise HTTPException(404, "Equipment not found in this NOC")
+    meta = dict(node.meta or {})
+    if "panel_profile" not in meta:
+        raise HTTPException(404, "Configured panel profile not found")
+    meta.pop("panel_profile")
+    node.meta = meta
+    node.search_blob = " ".join(
+        [
+            node.external_id,
+            node.label,
+            *(node.feeders or []),
+            json.dumps(meta, ensure_ascii=False),
+        ]
+    ).lower()
+    await db.commit()
+    await db.refresh(node)
     return node
 
 
