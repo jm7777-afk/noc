@@ -565,8 +565,13 @@ export function renderDeviceFront(container, node, options = {}) {
   else if (node.layer === "EDFA") drawEdfaFront(svg, node);
   else if (node.layer === "CHASIS") drawChassisFront(svg, node);
   else drawOdfFront(svg, node, options.showBuffers);
+  const tracedSet = new Set(options.tracedPortKeys || []);
+  const hasPortHighlight = Boolean(options.selectedPortKey || tracedSet.size);
+  if (hasPortHighlight) svg.classList.add("has-active-port-trace");
   for (const port of svg.querySelectorAll("[data-port-key]")) {
-    if (port.dataset.portKey === options.selectedPortKey) port.classList.add("route-port");
+    const key = port.dataset.portKey;
+    if (key === options.selectedPortKey) port.classList.add("route-port");
+    else if (tracedSet.has(key)) port.classList.add("route-port-linked");
   }
   const selectPort = event => {
     const port = event.target.closest("[data-port-key]");

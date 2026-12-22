@@ -209,3 +209,47 @@ export async function checkApi() {
   if (!response.ok) throw new Error(`API ${response.status}`);
   return response.json();
 }
+
+export function fetchTraceability(projectId) {
+  return request(`/traceability?project_id=${encodeURIComponent(projectId)}`);
+}
+
+export function upsertTraceabilityRoute(projectId, portKey, payload) {
+  return request(
+    `/traceability/${encodeURIComponent(portKey)}?project_id=${encodeURIComponent(projectId)}`,
+    {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    },
+  );
+}
+
+export function deleteTraceabilityRoute(projectId, portKey) {
+  return request(
+    `/traceability/${encodeURIComponent(portKey)}?project_id=${encodeURIComponent(projectId)}`,
+    { method: "DELETE" },
+  );
+}
+
+export function bulkUpsertTraceability(projectId, records, replace = false) {
+  return request(`/traceability/bulk?project_id=${encodeURIComponent(projectId)}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ replace, records }),
+  });
+}
+
+export function syncTraceabilityFromTopology(projectId) {
+  return request(`/traceability/sync-from-topology?project_id=${encodeURIComponent(projectId)}`, {
+    method: "POST",
+  });
+}
+
+export function saveEquipmentCalibration(projectId, calibration) {
+  return request(`/traceability/calibration?project_id=${encodeURIComponent(projectId)}`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ calibration }),
+  });
+}

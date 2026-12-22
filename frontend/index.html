@@ -17,19 +17,17 @@
       </span>
     </a>
     <nav class="primary-nav" aria-label="Navegación principal">
-      <button class="nav-item active" id="nav-topology" data-view="topology">Topología</button>
-      <button class="nav-item" id="nav-inventory" data-view="inventory">Inventario</button>
-      <button class="nav-item" id="nav-cabling" data-view="cabling">Laboratorio FTTH</button>
+      <button class="nav-item active" id="nav-topology" data-view="topology">Explorador y Topología</button>
+      <button class="nav-item" id="nav-traceability" data-view="traceability">Trazabilidad y Matriz</button>
+      <button class="nav-item" id="nav-cabling" data-view="cabling">Cableado Físico</button>
       <button class="nav-item" id="nav-alerts" data-view="alerts">Anomalías <span id="nav-alert-count" class="nav-count">0</span></button>
+      <button class="nav-item hidden" id="nav-inventory" data-view="inventory" aria-hidden="true">Inventario</button>
       <details id="function-menu" class="function-menu">
-        <summary class="function-menu-trigger">Funciones <span aria-hidden="true">⌄</span></summary>
-        <div class="function-menu-panel" aria-label="Funciones del NOC">
+        <summary class="function-menu-trigger">Herramientas <span aria-hidden="true">⌄</span></summary>
+        <div class="function-menu-panel" aria-label="Herramientas del NOC">
           <section class="function-menu-group">
-            <span>EXPLORACIÓN</span>
-            <button type="button" data-menu-target="nav-topology">Topología</button>
-            <button type="button" data-menu-target="nav-inventory">Inventario técnico</button>
-            <button type="button" data-menu-target="nav-cabling">Laboratorio de cableado</button>
-            <button type="button" data-menu-target="nav-alerts">Anomalías</button>
+            <span>VISTAS DE SOPORTE</span>
+            <button type="button" data-menu-target="nav-inventory">Inventario tabular</button>
             <button type="button" data-menu-target="btn-open-rack">Vista de racks</button>
           </section>
           <section class="function-menu-group">
@@ -37,11 +35,7 @@
             <button type="button" data-menu-target="btn-open-excel-import">Importar Excel</button>
             <button type="button" data-menu-target="btn-export-csv">Exportar CSV</button>
             <button type="button" data-menu-target="btn-import-history">Historial de importaciones</button>
-          </section>
-          <section class="function-menu-group">
-            <span>ADMINISTRACIÓN</span>
             <button type="button" data-menu-target="btn-reload">Sincronizar inventario</button>
-            <button type="button" data-menu-target="btn-noc-settings">Configurar NOC</button>
           </section>
         </div>
       </details>
@@ -65,11 +59,11 @@
       <div>
         <div id="noc-breadcrumb" class="breadcrumb">OPERACIONES / NOC FTTH</div>
         <h1>Centro de operación <span>FTTH</span></h1>
-        <p>Vista digital de conectividad, equipos y distribución de fibra del hub.</p>
+        <p>Selecciona un equipo o puerto en el frontal para resaltar el recorrido de la fibra de inicio a fin.</p>
       </div>
       <div class="page-actions">
         <button id="btn-open-excel-import" class="button button-primary"><span class="button-icon">↑</span> Importar Excel</button>
-        <button id="btn-export-csv" class="button button-secondary"><span class="button-icon">↓</span> Exportar</button>
+        <button id="btn-export-csv" class="button button-secondary hidden" aria-hidden="true">Exportar</button>
         <button id="btn-reload" class="button button-secondary"><span class="button-icon">↻</span> Sincronizar</button>
       </div>
     </section>
@@ -342,8 +336,286 @@
           <button id="cabling-front-close" class="icon-button" type="button" aria-label="Cerrar panel frontal">×</button>
         </header>
         <div id="cabling-front-render" class="cabling-front-render"></div>
-      </dialog>
-    </div>
+      </div>
+    </dialog>
+
+    <section id="traceability-workspace" class="trace-workspace hidden" aria-label="Trazabilidad FTTH Hub Castillito">
+      <header class="trace-header">
+        <div>
+          <div class="breadcrumb">TRAZABILIDAD ÓPTICA E2E · HUB CASTILLITO <span class="trace-version-badge">v2.0 · API + localStorage</span></div>
+          <h1>Trazabilidad <span>FTTH</span> — Matriz y Equipos</h1>
+          <p>Seguimiento extremo a extremo (OLT → EDFA → Chasis → ODF / Feeder), diagramas en 2 fases y corrección manual flexible.</p>
+        </div>
+        <div class="trace-kpis" aria-label="Contadores de puertos">
+          <div class="trace-kpi"><small>En uso</small><strong id="trace-kpi-inuse">0</strong></div>
+          <div class="trace-kpi complete"><small>Completos</small><strong id="trace-kpi-complete">0</strong></div>
+          <div class="trace-kpi incomplete"><small>Incompletos</small><strong id="trace-kpi-incomplete">0</strong></div>
+          <div class="trace-kpi empty"><small>Vacíos</small><strong id="trace-kpi-empty">0</strong></div>
+        </div>
+      </header>
+
+      <div class="trace-toolbar">
+        <div class="trace-search-wrap">
+          <span aria-hidden="true">⌕</span>
+          <input id="trace-global-search" type="search" placeholder="Buscar OLT, Slot:PON, EDFA, Chasis, ODF o Feeder (ej. SD02, EDFA 1, 2_1:1)..." autocomplete="off" />
+        </div>
+        <div class="trace-actions">
+          <button id="trace-sync-topo-btn" type="button" class="button button-secondary">↻ Sincronizar Topología</button>
+          <button id="trace-demo-btn" type="button" class="button button-secondary">Cargar Demo Real</button>
+          <button id="trace-reset-btn" type="button" class="button button-danger">Reiniciar DB</button>
+          <label class="button button-secondary trace-file-btn">
+            <span>Importar JSON</span>
+            <input id="trace-import-json" type="file" accept=".json,application/json" class="hidden" />
+          </label>
+          <button id="trace-export-json-btn" type="button" class="button button-primary">Exportar JSON</button>
+        </div>
+      </div>
+
+      <div class="trace-main-layout">
+        <div class="trace-views-col">
+          <nav class="trace-tabs" aria-label="Vistas de trazabilidad">
+            <button type="button" data-trace-tab="olt" class="trace-tab active">Matriz OLT</button>
+            <button type="button" data-trace-tab="edfa" class="trace-tab">Mapeo EDFA</button>
+            <button type="button" data-trace-tab="chasis" class="trace-tab">Chasis / Hilos</button>
+            <button type="button" data-trace-tab="feeder" class="trace-tab">Feeder Asociado</button>
+            <button type="button" data-trace-tab="equipos" class="trace-tab">Vista Equipos (2 Fases)</button>
+          </nav>
+
+          <!-- TAB 1: MATRIZ OLT -->
+          <section id="trace-panel-olt" class="trace-panel">
+            <div class="trace-panel-bar">
+              <div class="trace-olt-select-group">
+                <label for="trace-olt-selector">Equipo OLT</label>
+                <select id="trace-olt-selector" class="select-control">
+                  <option value="1">OLT 1</option>
+                  <option value="2" selected>OLT 2 (Hub Castillito)</option>
+                  <option value="3">OLT 3 (Hub Castillito)</option>
+                  <option value="4">OLT 4</option>
+                  <option value="5">OLT 5 (Hub Castillito)</option>
+                  <option value="6">OLT 6</option>
+                  <option value="7">OLT 7</option>
+                  <option value="8">OLT 8</option>
+                  <option value="9">OLT 9</option>
+                  <option value="10">OLT 10 (Hub Castillito)</option>
+                  <option value="11">OLT 11</option>
+                  <option value="12">OLT 12 (Hub Castillito)</option>
+                </select>
+              </div>
+              <div class="trace-status-filters" role="group" aria-label="Filtros de estado">
+                <button type="button" data-trace-filter="all" class="trace-filter-btn active">Todos</button>
+                <button type="button" data-trace-filter="completo" class="trace-filter-btn">Solo Completos</button>
+                <button type="button" data-trace-filter="incompleto" class="trace-filter-btn">Solo Incompletos</button>
+                <button type="button" data-trace-filter="vacio" class="trace-filter-btn">Solo Vacíos</button>
+              </div>
+            </div>
+            <div class="trace-legend">
+              <span><i class="tl-dot complete"></i> Completo</span>
+              <span><i class="tl-dot incomplete"></i> Incompleto / Por revisar</span>
+              <span><i class="tl-dot empty"></i> Vacío / N/A</span>
+              <span><i class="tl-dot selected"></i> Seleccionado</span>
+            </div>
+            <div class="trace-matrix-scroll">
+              <table class="trace-olt-table">
+                <thead><tr id="trace-olt-header"></tr></thead>
+                <tbody id="trace-olt-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB 2: MAPEO EDFA -->
+          <section id="trace-panel-edfa" class="trace-panel hidden">
+            <div class="trace-panel-bar">
+              <div><strong>Mapeo EDFA (OLT ↔ EDFA COM)</strong><p class="muted">Haz clic en cualquier fila para inspeccionar su ruta completa.</p></div>
+              <span id="trace-edfa-count" class="schematic-badge">0 registros</span>
+            </div>
+            <div class="trace-table-scroll">
+              <table class="inventory-table">
+                <thead>
+                  <tr><th>Puerto OLT</th><th>Feeder</th><th>Amplificador EDFA</th><th>COM</th><th>Estado</th></tr>
+                </thead>
+                <tbody id="trace-edfa-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB 3: CHASIS / HILOS -->
+          <section id="trace-panel-chasis" class="trace-panel hidden">
+            <div class="trace-panel-bar">
+              <div><strong>Chasis / Splitters e Hilos</strong><p class="muted">Relación de acopladores (CHASIS 1–10, 1:4) hacia salida ODF.</p></div>
+              <span id="trace-chasis-count" class="schematic-badge">0 registros</span>
+            </div>
+            <div class="trace-table-scroll">
+              <table class="inventory-table">
+                <thead>
+                  <tr><th>Estado</th><th>EDFA</th><th>Chasis / Splitter</th><th>Salida / Tubo</th><th>Salida ODF</th><th>Puerto OLT</th></tr>
+                </thead>
+                <tbody id="trace-chasis-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB 4: FEEDER ASOCIADO -->
+          <section id="trace-panel-feeder" class="trace-panel hidden">
+            <div class="trace-panel-bar">
+              <div><strong>Feeder Asociado y Matriz ODF</strong><p class="muted">Agrupación por Feeder (SD01–SD06, ISA01–ISA03, VAL15, CAS01, etc.).</p></div>
+              <span id="trace-feeder-count" class="schematic-badge">0 registros</span>
+            </div>
+            <div class="trace-table-scroll">
+              <table class="inventory-table">
+                <thead>
+                  <tr><th>Feeder / ODF</th><th>Bandeja / Buffer / Hilo</th><th>Chasis / Tubo</th><th>Amplificador EDFA</th><th>Origen OLT</th><th>Estado</th></tr>
+                </thead>
+                <tbody id="trace-feeder-body"></tbody>
+              </table>
+            </div>
+          </section>
+
+          <!-- TAB 5: VISTA EQUIPOS (2 FASES) -->
+          <section id="trace-panel-equipos" class="trace-panel hidden">
+            <div class="trace-panel-bar">
+              <div class="trace-olt-select-group">
+                <label for="trace-equip-type">Equipo</label>
+                <select id="trace-equip-type" class="select-control">
+                  <option value="olt">OLT (Frontal 16×16)</option>
+                  <option value="edfa">EDFA (Bloques PON → COM)</option>
+                  <option value="chasis">Chasis / SA 02 (Splitters 1:4)</option>
+                  <option value="odf">ODF (Bandejas e Hilos)</option>
+                </select>
+                <label class="button button-secondary trace-file-btn">
+                  <span>Cargar imagen / diagrama</span>
+                  <input id="trace-equip-img-input" type="file" accept="image/*" class="hidden" />
+                </label>
+                <button id="trace-equip-img-reset" type="button" class="button button-secondary">Diagrama SVG base</button>
+              </div>
+              <div class="trace-olt-select-group">
+                <button id="trace-calib-toggle" type="button" class="button button-secondary" aria-pressed="false">Modo Calibración</button>
+                <button id="trace-calib-save" type="button" class="button button-primary hidden">Guardar calibración</button>
+              </div>
+            </div>
+            <div id="trace-calib-hint" class="trace-calib-hint hidden">
+              <strong>Modo Calibración activo:</strong> Haz clic sobre el diagrama para mover el hotspot del puerto seleccionado (en coordenadas porcentuales) o ajusta su posición. Luego presiona «Guardar calibración».
+            </div>
+            <div class="trace-equip-stage-wrap">
+              <div id="trace-equip-stage" class="trace-equip-stage">
+                <div id="trace-equip-phase1" class="trace-equip-phase1"></div>
+                <div id="trace-equip-phase2" class="trace-equip-phase2"></div>
+              </div>
+            </div>
+          </section>
+        </div>
+
+        <!-- LATERAL ROUTE INSPECTOR (Salida -> Entrada) -->
+        <aside id="trace-inspector" class="trace-inspector" aria-label="Inspector de ruta lateral">
+          <div class="trace-insp-head">
+            <div>
+              <span class="eyebrow">RUTA ÓPTICA (SALIDA → ENTRADA)</span>
+              <h2 id="trace-insp-port-title">2_1:1</h2>
+              <span id="trace-insp-status-badge" class="trace-status-pill empty">Vacío</span>
+            </div>
+            <div class="trace-insp-nav">
+              <button id="trace-prev-port" type="button" class="icon-button" title="Puerto anterior">‹</button>
+              <button id="trace-next-port" type="button" class="icon-button" title="Siguiente puerto">›</button>
+            </div>
+          </div>
+
+          <div class="trace-insp-modebar">
+            <button id="trace-mode-read" type="button" class="trace-mode-btn active">Lectura</button>
+            <button id="trace-mode-edit" type="button" class="trace-mode-btn">Edición</button>
+            <button id="trace-copy-prev" type="button" class="button button-secondary" title="Copiar datos del puerto editado anteriormente">Copiar anterior</button>
+            <button id="trace-clear-port" type="button" class="button button-secondary" title="Vaciar / marcar N/A">N/A</button>
+          </div>
+
+          <!-- READ MODE: 4-step cascade -->
+          <div id="trace-insp-read" class="trace-cascade">
+            <div class="trace-step">
+              <span class="trace-step-num">1</span>
+              <div class="trace-step-body">
+                <small>ORIGEN OLT</small>
+                <strong id="read-olt-val">—</strong>
+                <span id="read-olt-feeder" class="muted">Feeder: N/A</span>
+              </div>
+            </div>
+            <div class="trace-step">
+              <span class="trace-step-num">2</span>
+              <div class="trace-step-body">
+                <small>AMPLIFICADOR EDFA</small>
+                <strong id="read-edfa-val">—</strong>
+                <span id="read-edfa-com" class="muted">COM: N/A</span>
+              </div>
+            </div>
+            <div class="trace-step">
+              <span class="trace-step-num">3</span>
+              <div class="trace-step-body">
+                <small>CHASIS &amp; TUBO</small>
+                <strong id="read-chasis-val">—</strong>
+                <span id="read-chasis-out" class="muted">Salida: N/A</span>
+              </div>
+            </div>
+            <div class="trace-step">
+              <span class="trace-step-num">4</span>
+              <div class="trace-step-body">
+                <small>SALIDA ODF / FEEDER</small>
+                <strong id="read-odf-val">—</strong>
+                <span id="read-odf-detail" class="muted">Buffer/Hilo: N/A</span>
+              </div>
+            </div>
+            <div class="trace-read-notes">
+              <small>NOTAS</small>
+              <p id="read-notes-val">Sin observaciones.</p>
+            </div>
+          </div>
+
+          <!-- EDIT MODE: Flexible non-blocking form -->
+          <form id="trace-insp-form" class="trace-insp-form hidden">
+            <fieldset>
+              <legend>1. Origen OLT</legend>
+              <div class="form-grid">
+                <label>OLT<input name="olt_id" placeholder="Ej. OLT-2"></label>
+                <label>Feeder OLT<input name="olt_feeder" placeholder="Ej. SD02"></label>
+                <label>Slot<input name="olt_slot" placeholder="1..16"></label>
+                <label>PON<input name="olt_pon" placeholder="1..16"></label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>2. Amplificador EDFA</legend>
+              <div class="form-grid">
+                <label>EDFA (1–20)<input name="edfa_device" placeholder="Ej. EDFA 1"></label>
+                <label>COM (Y:Z)<input name="edfa_com" placeholder="Ej. COM 1:1"></label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>3. Chasis &amp; Tubo</legend>
+              <div class="form-grid">
+                <label>Chasis (1–10)<input name="chasis_id" placeholder="Ej. CHASIS 1"></label>
+                <label>Splitter<input name="chasis_splitter" placeholder="Ej. 1:4"></label>
+                <label>Salida (S2:1..)<input name="chasis_output" placeholder="Ej. S2:1"></label>
+                <label>Tubo / Input<input name="chasis_tube" placeholder="Ej. Tubo 1"></label>
+              </div>
+            </fieldset>
+            <fieldset>
+              <legend>4. Salida ODF / Feeder</legend>
+              <div class="form-grid">
+                <label>ODF (1–8)<input name="odf_id" placeholder="Ej. ODF 1"></label>
+                <label>Bandeja<input name="odf_tray" placeholder="Ej. B1"></label>
+                <label>Buffer<input name="odf_buffer" placeholder="Ej. Azul"></label>
+                <label>Hilo<input name="odf_hilo" placeholder="Ej. Hilo 1"></label>
+                <label class="form-span">Feeder Final<input name="odf_feeder" placeholder="Ej. SD02, ISA01, VAL15..."></label>
+              </div>
+            </fieldset>
+            <label>Estado manual (opcional)
+              <select name="status">
+                <option value="">Automático según campos</option>
+                <option value="completo">Completo</option>
+                <option value="incompleto">Incompleto</option>
+                <option value="vacio">Vacío / N/A</option>
+              </select>
+            </label>
+            <label>Notas<textarea name="notes" rows="2" placeholder="Observaciones de campo, empalmes o anomalías..."></textarea></label>
+            <button type="submit" class="button button-primary">Guardar cambios</button>
+          </form>
+        </aside>
+      </div>
+    </section>
     <footer class="app-footer">
       <span id="noc-footer-name">NOC FTTH · COPIA DIGITAL</span>
       <div class="footer-import-info">
@@ -696,5 +968,6 @@
   <div id="toast" class="toast hidden" role="status"></div>
   <script type="module" src="js/hub-ui.js?v=20261210-v3-12"></script>
   <script type="module" src="js/cabling-workspace.js?v=20261210-v3-8"></script>
+  <script type="module" src="js/ftth-traceability.js?v=20261222-v1"></script>
 </body>
 </html>

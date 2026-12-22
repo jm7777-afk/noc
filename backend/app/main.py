@@ -12,7 +12,7 @@ from fastapi import FastAPI, Depends, File, Form, Header, HTTPException, UploadF
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.staticfiles import StaticFiles
 from openpyxl.utils.exceptions import InvalidFileException
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from starlette.concurrency import run_in_threadpool
 
@@ -20,6 +20,7 @@ from app.db import SessionLocal, get_session, init_db
 from app.ingest import load_hub, restore_imported_edge_fanout
 from app.schemas import (
     EdgeOut,
+    EquipmentCalibrationUpdate,
     NodeCreate,
     NodeOut,
     NodePanelProfileUpdate,
@@ -37,10 +38,12 @@ from app.schemas import (
     RouteSimulationApply,
     SimulationIn,
     SimulationOut,
+    TraceabilityBulkIn,
+    TraceabilityRouteIn,
 )
 from app import crud
 from app.ingest import imported_edge_key
-from app.models import Edge, ImportBatch, InternalCrossConnect, Node, PortChange, Project, Simulation
+from app.models import Edge, ImportBatch, InternalCrossConnect, Node, PortChange, Project, Simulation, TraceabilityRoute
 from app.ports import list_node_ports
 from scripts.build_hub_data import parse_workbook
 
@@ -1101,6 +1104,257 @@ async def load_simulation(sim_id: str, db: AsyncSession = Depends(get_session)):
     sim = await crud.load_simulation(db, sim_id)
     if not sim: raise HTTPException(404, "Simulation not found")
     return sim
+
+
+def _is_filled(val) -> bool:
+    if val is None:
+        return False
+    text = str(val).strip()
+    return bool(text) and text.upper() != "N/A" and text != "—"
+
+
+def _compute_traceability_status(olt: dict, edfa: dict, chasis: dict, odf: dict, explicit: str | None = None) -> str:
+    if explicit in ("completo", "incompleto", "vacio"):
+        return explicit
+    checks = [
+        _is_filled(olt.get("feeder")) or _is_filled(odf.get("feeder")),
+        _is_filled(edfa.get("device")) or _is_filled(edfa.get("com")),
+        _is_filled(chasis.get("id")) or _is_filled(chasis.get("output")),
+        _is_filled(odf.get("id")) or _is_filled(odf.get("hilo")) or _is_filled(odf.get("buffer")),
+    ]
+    filled_count = sum(1 for c in checks if c)
+    if filled_count == 0:
+        return "vacio"
+    if filled_count == 4:
+        return "completo"
+    return "incompleto"
+
+
+def _serialize_trace_row(row: TraceabilityRoute) -> dict:
+    return {
+        "port_key": row.port_key,
+        "olt": row.olt or {},
+        "edfa": row.edfa or {},
+        "chasis": row.chasis or {},
+        "odf": row.odf or {},
+        "status": row.status,
+        "notes": row.notes or "",
+        "updated_at": row.updated_at.isoformat() if row.updated_at else None,
+    }
+
+
+@app.get("/api/v1/traceability")
+async def get_traceability(project_id: str, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    result = await db.execute(
+        select(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id)
+    )
+    rows = result.scalars().all()
+    records = {row.port_key: _serialize_trace_row(row) for row in rows}
+    calibration = (project.config or {}).get("equipment_calibration", {})
+    return {"project_id": project_id, "records": records, "calibration": calibration}
+
+
+@app.put("/api/v1/traceability/calibration")
+async def update_traceability_calibration(
+    project_id: str,
+    payload: EquipmentCalibrationUpdate,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    cfg = dict(project.config or {})
+    cfg["equipment_calibration"] = payload.calibration
+    project.config = cfg
+    await db.commit()
+    return {"project_id": project_id, "calibration": cfg["equipment_calibration"]}
+
+
+@app.post("/api/v1/traceability/bulk")
+async def bulk_upsert_traceability(
+    project_id: str,
+    payload: TraceabilityBulkIn,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    if payload.replace:
+        await db.execute(delete(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id))
+    existing_res = await db.execute(
+        select(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id)
+    )
+    existing_map = {row.port_key: row for row in existing_res.scalars().all()}
+    for port_key, item in payload.records.items():
+        clean_key = port_key.strip()[:64]
+        if not clean_key:
+            continue
+        status = _compute_traceability_status(item.olt, item.edfa, item.chasis, item.odf, item.status)
+        if clean_key in existing_map:
+            row = existing_map[clean_key]
+            row.olt = item.olt
+            row.edfa = item.edfa
+            row.chasis = item.chasis
+            row.odf = item.odf
+            row.status = status
+            row.notes = item.notes or ""
+        else:
+            row = TraceabilityRoute(
+                project_id=project_id,
+                port_key=clean_key,
+                olt=item.olt,
+                edfa=item.edfa,
+                chasis=item.chasis,
+                odf=item.odf,
+                status=status,
+                notes=item.notes or "",
+            )
+            db.add(row)
+    await db.commit()
+    res = await db.execute(select(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id))
+    return {"project_id": project_id, "records": {r.port_key: _serialize_trace_row(r) for r in res.scalars().all()}}
+
+
+@app.post("/api/v1/traceability/sync-from-topology")
+async def sync_traceability_from_topology(project_id: str, db: AsyncSession = Depends(get_session)):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    nodes = (await db.execute(select(Node).where(Node.project_id == project_id))).scalars().all()
+    edges = (await db.execute(select(Edge).where(Edge.project_id == project_id))).scalars().all()
+    node_by_id = {n.id: n for n in nodes}
+    adj: dict[str, list[tuple[Node, Edge]]] = {}
+    for edge in edges:
+        src = node_by_id.get(edge.from_node)
+        dst = node_by_id.get(edge.to_node)
+        if src and dst:
+            adj.setdefault(src.id, []).append((dst, edge))
+
+    existing_res = await db.execute(
+        select(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id)
+    )
+    existing_map = {row.port_key: row for row in existing_res.scalars().all()}
+    synced = 0
+
+    for node in nodes:
+        if node.layer != "OLT":
+            continue
+        olt_num = "".join(ch for ch in node.external_id if ch.isdigit()) or node.external_id
+        ports = (node.meta or {}).get("ports") or []
+        edfa_neighbors = [dst for dst, _ in adj.get(node.id, []) if dst.layer == "EDFA"]
+        chasis_neighbors = []
+        for edfa_node in edfa_neighbors:
+            chasis_neighbors.extend([dst for dst, _ in adj.get(edfa_node.id, []) if dst.layer == "CHASIS"])
+        odf_neighbors = []
+        for ch_node in chasis_neighbors:
+            odf_neighbors.extend([dst for dst, _ in adj.get(ch_node.id, []) if dst.layer == "ODF"])
+
+        first_edfa = edfa_neighbors[0] if edfa_neighbors else None
+        first_chasis = chasis_neighbors[0] if chasis_neighbors else None
+        first_odf = odf_neighbors[0] if odf_neighbors else None
+        feeder_val = (node.feeders or [None])[0] or ((first_odf.feeders or [None])[0] if first_odf else None) or ""
+
+        for port_entry in ports:
+            raw_label = port_entry if isinstance(port_entry, str) else (port_entry.get("label") or port_entry.get("port_key") or "")
+            if ":" in raw_label:
+                slot_part, pon_part = raw_label.split(":", 1)
+                slot = "".join(ch for ch in slot_part if ch.isdigit()) or "1"
+                pon = "".join(ch for ch in pon_part if ch.isdigit()) or "1"
+            else:
+                slot, pon = "1", "".join(ch for ch in raw_label if ch.isdigit()) or "1"
+            port_key = f"{olt_num}_{slot}:{pon}"
+            if port_key in existing_map:
+                continue
+            olt_data = {"id": node.external_id, "slot": slot, "pon": pon, "feeder": feeder_val}
+            edfa_data = {"device": first_edfa.external_id if first_edfa else "", "com": ((first_edfa.meta or {}).get("coms") or [""])[0] if first_edfa else ""}
+            chasis_data = {"id": first_chasis.external_id if first_chasis else "", "splitter": "1:4" if first_chasis else "", "output": "", "tube": ""}
+            odf_data = {"id": first_odf.external_id if first_odf else "", "tray": "", "buffer": "", "hilo": "", "feeder": feeder_val}
+            status = _compute_traceability_status(olt_data, edfa_data, chasis_data, odf_data)
+            db.add(TraceabilityRoute(
+                project_id=project_id,
+                port_key=port_key,
+                olt=olt_data,
+                edfa=edfa_data,
+                chasis=chasis_data,
+                odf=odf_data,
+                status=status,
+                notes="Sincronizado desde topología",
+            ))
+            synced += 1
+
+    await db.commit()
+    res = await db.execute(select(TraceabilityRoute).where(TraceabilityRoute.project_id == project_id))
+    return {
+        "project_id": project_id,
+        "synced_count": synced,
+        "records": {r.port_key: _serialize_trace_row(r) for r in res.scalars().all()},
+    }
+
+
+@app.put("/api/v1/traceability/{port_key}")
+async def upsert_traceability_route(
+    port_key: str,
+    project_id: str,
+    payload: TraceabilityRouteIn,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    clean_key = port_key.strip()[:64]
+    if not clean_key:
+        raise HTTPException(422, "port_key is required")
+    status = _compute_traceability_status(payload.olt, payload.edfa, payload.chasis, payload.odf, payload.status)
+    result = await db.execute(
+        select(TraceabilityRoute).where(
+            TraceabilityRoute.project_id == project_id,
+            TraceabilityRoute.port_key == clean_key,
+        )
+    )
+    row = result.scalar_one_or_none()
+    if row:
+        row.olt = payload.olt
+        row.edfa = payload.edfa
+        row.chasis = payload.chasis
+        row.odf = payload.odf
+        row.status = status
+        row.notes = payload.notes or ""
+    else:
+        row = TraceabilityRoute(
+            project_id=project_id,
+            port_key=clean_key,
+            olt=payload.olt,
+            edfa=payload.edfa,
+            chasis=payload.chasis,
+            odf=payload.odf,
+            status=status,
+            notes=payload.notes or "",
+        )
+        db.add(row)
+    await db.commit()
+    await db.refresh(row)
+    return _serialize_trace_row(row)
+
+
+@app.delete("/api/v1/traceability/{port_key}", status_code=204)
+async def delete_traceability_route(
+    port_key: str,
+    project_id: str,
+    db: AsyncSession = Depends(get_session),
+):
+    project = await crud.get_project(db, project_id)
+    if not project:
+        raise HTTPException(404, "Project not found")
+    await db.execute(
+        delete(TraceabilityRoute).where(
+            TraceabilityRoute.project_id == project_id,
+            TraceabilityRoute.port_key == port_key.strip()[:64],
+        )
+    )
+    await db.commit()
 
 
 frontend_path = Path(__file__).resolve().parents[2] / "frontend"

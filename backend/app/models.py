@@ -94,3 +94,23 @@ class PortChange(Base):
         default=lambda: datetime.now(timezone.utc),
         nullable=False,
     )
+
+
+class TraceabilityRoute(Base):
+    __tablename__ = "traceability_routes"
+    id:         Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    project_id: Mapped[str] = mapped_column(ForeignKey("projects.id", ondelete="CASCADE"), nullable=False, index=True)
+    port_key:   Mapped[str] = mapped_column(String(64), nullable=False, index=True)
+    olt:        Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    edfa:       Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    chasis:     Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    odf:        Mapped[dict] = mapped_column(JSON, default=dict, nullable=False)
+    status:     Mapped[str] = mapped_column(String(24), default="vacio", nullable=False)
+    notes:      Mapped[str] = mapped_column(Text, default="", nullable=False)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        default=lambda: datetime.now(timezone.utc),
+        onupdate=lambda: datetime.now(timezone.utc),
+        nullable=False,
+    )
+

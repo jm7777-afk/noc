@@ -1167,9 +1167,199 @@ function followFrontEdge(edge, node) {
   if (!els.deviceModal.classList.contains("hidden")) openDeviceDetail();
 }
 
+function tracedPortKeysForNode(node) {
+  if (!node || !sourceGraph) return [];
+  const keys = new Set();
+  for (const edgeId of frontRouteTraversal.edgeIds || []) {
+    const edge = sourceGraph.edges.find(item => item.id === edgeId);
+    if (!edge) continue;
+    if (edge.from === node.external_id && edge.from_port_key) keys.add(edge.from_port_key);
+    if (edge.to === node.external_id && edge.to_port_key) keys.add(edge.to_port_key);
+  }
+  if (routeSelectedPort?.nodeId === node.id) {
+    for (const edge of sourceGraph.edges) {
+      if (frontPortMatchesEdge(node, edge, routeSelectedPort.portKey, routeSelectedPort.label)) {
+        if (edge.from === node.external_id && edge.from_port_key) keys.add(edge.from_port_key);
+        if (edge.to === node.external_id && edge.to_port_key) keys.add(edge.to_port_key);
+      }
+    }
+  }
+  return [...keys];
+}
+
+function findTraceabilityRecordForPort(node, portKey, label) {
+  try {
+    const raw = localStorage.getItem(`ftth-traceability:${currentProjectId || "default"}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    const records = window.__ftthTraceabilityRecords || parsed?.records || {};
+    const oltNum = String(node.external_id || "").match(/\d+/)?.[0];
+    const slotMatch = String(portKey || label || "").match(/(\d+)[-:](\d+)/);
+    if (node.layer === "OLT" && oltNum && slotMatch) {
+      const candidate = `${oltNum}_${slotMatch[1]}:${slotMatch[2]}`;
+      if (records[candidate]) return records[candidate];
+    }
+    const labelNorm = String(label || "").toLowerCase();
+    return Object.values(records).find(rec => {
+      const hay = [
+        rec?.olt?.id, rec?.edfa?.device, rec?.edfa?.com,
+        rec?.chasis?.id, rec?.chasis?.output, rec?.odf?.id, rec?.odf?.feeder,
+      ].filter(Boolean).join(" ").toLowerCase();
+      return labelNorm && hay.includes(labelNorm);
+    }) || null;
+  } catch {
+    return null;
+  }
+}
+
+function computePortE2EChain(node, portKey, label) {
+  if (!node || !sourceGraph) return { hops: [], manualRecord: null };
+  const upstream = [];
+  const seenUp = new Set([node.external_id]);
+  let curr = node;
+  let currPortKey = portKey;
+  let currLabel = label;
+
+  while (curr && curr.layer !== "OLT") {
+    const inEdges = sourceGraph.edges.filter(edge => edge.to === curr.external_id);
+    const chosen = inEdges.find(e => currPortKey && e.to_port_key === currPortKey)
+      || inEdges.find(e => frontPortMatchesEdge(curr, e, currPortKey, currLabel))
+      || inEdges[0];
+    if (!chosen || seenUp.has(chosen.from)) break;
+    const prevNode = sourceGraph.byExternal.get(chosen.from);
+    if (!prevNode) break;
+    seenUp.add(prevNode.external_id);
+    upstream.unshift({
+      node: prevNode,
+      portKey: chosen.from_port_key || "",
+      inPort: "Origen",
+      outPort: chosen.from_port_label || chosen.label || "Salida",
+    });
+    curr = prevNode;
+    currPortKey = chosen.from_port_key || "";
+    currLabel = chosen.from_port_label || "";
+  }
+
+  const downstream = [];
+  const seenDown = new Set([node.external_id]);
+  curr = node;
+  currPortKey = portKey;
+  currLabel = label;
+  while (curr && curr.layer !== "ODF") {
+    const outEdges = sourceGraph.edges.filter(edge => edge.from === curr.external_id);
+    const chosen = outEdges.find(e => currPortKey && e.from_port_key === currPortKey)
+      || outEdges.find(e => frontPortMatchesEdge(curr, e, currPortKey, currLabel))
+      || outEdges[0];
+    if (!chosen || seenDown.has(chosen.to)) break;
+    const nextNode = sourceGraph.byExternal.get(chosen.to);
+    if (!nextNode) break;
+    seenDown.add(nextNode.external_id);
+    downstream.push({
+      node: nextNode,
+      portKey: chosen.to_port_key || "",
+      inPort: chosen.to_port_label || chosen.label || "Entrada",
+      outPort: (nextNode.feeders || []).length ? `Feeder ${nextNode.feeders.join(", ")}` : "Siguiente tramo",
+    });
+    curr = nextNode;
+    currPortKey = chosen.to_port_key || "";
+    currLabel = chosen.to_port_label || "";
+  }
+
+  const currentHop = {
+    node,
+    portKey: portKey || "",
+    inPort: upstream.length ? "Entrada óptica" : "Origen seleccionado",
+    outPort: label || portKey || "Puerto",
+    isCurrent: true,
+  };
+  const hops = [...upstream, currentHop, ...downstream];
+  const manualRecord = findTraceabilityRecordForPort(node, portKey, label);
+  return { hops, manualRecord };
+}
+
+function renderPortE2EChainCard(node) {
+  const activePort = routeSelectedPort?.nodeId === node.id ? routeSelectedPort : null;
+  if (!activePort) return null;
+  const { hops, manualRecord } = computePortE2EChain(node, activePort.portKey, activePort.label);
+  const card = document.createElement("section");
+  card.className = "e2e-fiber-card";
+
+  const head = document.createElement("div");
+  head.className = "e2e-fiber-head";
+  const title = document.createElement("strong");
+  title.textContent = "RECORRIDO DE FIBRA PUERTO A PUERTO (INICIO → FIN)";
+  const sel = document.createElement("span");
+  sel.className = "e2e-fiber-selected";
+  sel.textContent = `Puerto: ${activePort.label || activePort.portKey}`;
+  head.append(title, sel);
+  card.appendChild(head);
+
+  const stepsWrap = document.createElement("div");
+  stepsWrap.className = "e2e-fiber-steps";
+  hops.forEach((hop, idx) => {
+    const isLast = idx === hops.length - 1;
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = `e2e-fiber-hop${hop.isCurrent ? " current" : ""}${isLast && hop.node.layer === "ODF" ? " termination" : ""}`;
+    const badge = document.createElement("span");
+    badge.className = "e2e-hop-badge";
+    badge.textContent = String(idx + 1);
+    const info = document.createElement("div");
+    info.className = "e2e-hop-info";
+    const strong = document.createElement("strong");
+    strong.textContent = `${hop.node.external_id} (${hop.node.layer})`;
+    const span = document.createElement("span");
+    span.textContent = `${hop.inPort} → ${hop.outPort}`;
+    info.append(strong, span);
+    btn.append(badge, info);
+    btn.addEventListener("click", () => {
+      selectedNodeId = hop.node.external_id;
+      if (hop.portKey) {
+        routeSelectedPort = { nodeId: hop.node.id, portKey: hop.portKey, label: hop.outPort || hop.inPort };
+      }
+      render();
+      if (!els.deviceModal.classList.contains("hidden")) openDeviceDetail();
+    });
+    stepsWrap.appendChild(btn);
+  });
+  card.appendChild(stepsWrap);
+
+  const lastHop = hops[hops.length - 1];
+  const termBox = document.createElement("div");
+  termBox.className = "e2e-termination-box";
+  if (manualRecord) {
+    termBox.textContent = `Terminación de hilo: ${manualRecord.odf?.id || "ODF"} · Bandeja ${manualRecord.odf?.tray || "—"} · Buffer ${manualRecord.odf?.buffer || "—"} · Hilo ${manualRecord.odf?.hilo || "—"} · Feeder ${manualRecord.odf?.feeder || manualRecord.olt?.feeder || "N/A"}`;
+  } else if (lastHop?.node?.layer === "ODF") {
+    termBox.textContent = `Terminación detectada: ${lastHop.node.external_id} · Feeders: ${(lastHop.node.feeders || []).join(", ") || "Sin feeder"}`;
+  } else {
+    termBox.textContent = "Terminación ODF/Hilo aún no documentada para este puerto. Puedes cargarla en Trazabilidad.";
+  }
+  card.appendChild(termBox);
+
+  const actions = document.createElement("div");
+  actions.className = "e2e-fiber-actions";
+  const editBtn = document.createElement("button");
+  editBtn.type = "button";
+  editBtn.className = "button button-primary";
+  editBtn.textContent = "Cargar / editar datos de este puerto";
+  editBtn.addEventListener("click", () => {
+    const oltNum = String(node.external_id || "").match(/\d+/)?.[0] || "2";
+    const slotMatch = String(activePort.portKey || activePort.label || "").match(/(\d+)[-:](\d+)/);
+    const targetKey = manualRecord?.port_key || (slotMatch ? `${oltNum}_${slotMatch[1]}:${slotMatch[2]}` : `${oltNum}_1:1`);
+    byId("nav-traceability")?.click();
+    window.dispatchEvent(new CustomEvent("ftth-traceability-select-port", {
+      detail: { portKey: targetKey, mode: "edit" },
+    }));
+  });
+  actions.appendChild(editBtn);
+  card.appendChild(actions);
+
+  return card;
+}
+
 function handleFrontPortSelect({ nodeId, portKey, label }) {
   const node = sourceGraph?.byExternal.get(nodeId);
   if (!node) return;
+  routeSelectedPort = { nodeId: node.id, portKey, label };
 
   const matches = sourceGraph.edges.filter(edge => (
     frontPortMatchesEdge(node, edge, portKey, label)
@@ -1179,9 +1369,11 @@ function handleFrontPortSelect({ nodeId, portKey, label }) {
   if (!candidates.length) {
     frontRouteChoices = [];
     frontRouteMessage = node.layer === "ODF"
-      ? `Fin del trazado conocido en ${node.external_id} · ${label}. No hay conexión posterior ni circuitos de cliente asociados.`
-      : `No hay un enlace de salida asociado a ${label}. Revisa la referencia del Excel o registra un enlace manual; no se inferirá el siguiente equipo.`;
+      ? `Fin del trazado conocido en ${node.external_id} · ${label}.`
+      : `Puerto ${label} seleccionado en el frontal.`;
+    showInspector(node);
     showRoute(node);
+    if (!els.deviceModal.classList.contains("hidden")) setFrontZoom(deviceZoom);
     return;
   }
   if (candidates.length === 1) {
@@ -1199,7 +1391,9 @@ function handleFrontPortSelect({ nodeId, portKey, label }) {
   };
   frontRouteChoices = candidates;
   frontRouteMessage = `${label} tiene varias conexiones registradas. Elige el siguiente tramo para continuar.`;
+  showInspector(node);
   showRoute(node);
+  if (!els.deviceModal.classList.contains("hidden")) setFrontZoom(deviceZoom);
 }
 
 function showInspector(node) {
@@ -1216,6 +1410,7 @@ function showInspector(node) {
   renderDeviceFront(els.rackPreview, node, {
     focusedPorts: focusedPort ? [focusedPort] : [],
     selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    tracedPortKeys: tracedPortKeysForNode(node),
     onPortSelect: handleFrontPortSelect,
   });
 
@@ -1363,8 +1558,13 @@ function showRoute(node) {
     text.appendChild(suffix);
   }
   els.route.appendChild(text);
+  const e2eCard = renderPortE2EChainCard(node);
   const portTrace = renderRoutePortTrace(node);
   els.deviceRouteTrace.replaceChildren();
+  if (e2eCard) {
+    els.route.appendChild(e2eCard);
+    els.deviceRouteTrace.appendChild(renderPortE2EChainCard(node));
+  }
   if (portTrace) {
     els.route.appendChild(portTrace);
     els.deviceRouteTrace.appendChild(renderRoutePortTrace(node, true));
@@ -1566,6 +1766,7 @@ function setFrontZoom(value) {
     showBuffers: els.deviceBufferMode.value === "on",
     focusedPorts: focusedPort ? [focusedPort] : [],
     selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    tracedPortKeys: tracedPortKeysForNode(node),
     ports: devicePorts,
     onPortSelect: handleFrontPortSelect,
   });
@@ -2165,6 +2366,7 @@ async function openDeviceDetail() {
       showBuffers: els.deviceBufferMode.value === "on",
       focusedPorts: focusedPort ? [focusedPort] : [],
       selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+      tracedPortKeys: tracedPortKeysForNode(node),
       ports: devicePorts,
       onPortSelect: handleFrontPortSelect,
     });

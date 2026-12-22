@@ -182,3 +182,35 @@ class InternalCrossConnectUpdate(BaseModel):
     label: str | None = Field(default=None, max_length=200)
     status: Literal["pending", "confirmed"] | None = None
     notes: str | None = Field(default=None, max_length=1000)
+
+
+class TraceabilityRouteIn(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+    olt: dict = Field(default_factory=dict)
+    edfa: dict = Field(default_factory=dict)
+    chasis: dict = Field(default_factory=dict)
+    odf: dict = Field(default_factory=dict)
+    status: str | None = Field(default=None, max_length=24)
+    notes: str = Field(default="", max_length=2000)
+
+
+class TraceabilityRouteOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+    port_key: str
+    olt: dict
+    edfa: dict
+    chasis: dict
+    odf: dict
+    status: str
+    notes: str
+    updated_at: datetime
+
+
+class TraceabilityBulkIn(BaseModel):
+    replace: bool = False
+    records: dict[str, TraceabilityRouteIn] = Field(default_factory=dict)
+
+
+class EquipmentCalibrationUpdate(BaseModel):
+    calibration: dict = Field(default_factory=dict)
+

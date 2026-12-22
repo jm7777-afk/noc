@@ -16,14 +16,17 @@ function projectId() { return $('noc-selector')?.value || ''; }
 function showView(view) {
   state.activeView = view;
   const isCabling = view === 'cabling';
+  const isTrace = view === 'traceability';
   if (!isCabling && $('cabling-front-modal').open) $('cabling-front-modal').close();
-  baseSections.forEach(selector => document.querySelectorAll(selector).forEach(el => el.classList.toggle('hidden', isCabling)));
+  baseSections.forEach(selector => document.querySelectorAll(selector).forEach(el => el.classList.toggle('hidden', isCabling || isTrace)));
   $('cabling-workspace').classList.toggle('hidden', !isCabling);
+  $('traceability-workspace')?.classList.toggle('hidden', !isTrace);
   document.querySelectorAll('.primary-nav [data-view]').forEach(button => {
     button.classList.toggle('active', button.dataset.view === view);
     if (button.dataset.view === view) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
   });
   if (isCabling) load().catch(error => toast(error.message));
+  if (isTrace) window.dispatchEvent(new CustomEvent('ftth-traceability-open'));
 }
 let frontPanelReturnFocus = null;
 function openFrontPanel(node) {
@@ -329,6 +332,7 @@ const stopCanvasPan=()=>{$('cabling-canvas').classList.remove('panning');state.p
 $('cabling-canvas').addEventListener('pointerup',stopCanvasPan);
 $('cabling-canvas').addEventListener('pointercancel',stopCanvasPan);
 $('nav-cabling').addEventListener('click',()=>showView('cabling'));
+$('nav-traceability')?.addEventListener('click',()=>showView('traceability'));
 $('nav-topology').addEventListener('click',()=>showView('topology'));
 $('nav-inventory').addEventListener('click',()=>showView('inventory'));
 $('nav-alerts').addEventListener('click',()=>showView('alerts'));
