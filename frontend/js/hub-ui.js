@@ -28,7 +28,6 @@ import {
 } from "./hub-api.js?v=20261210-v3-8";
 import { confirmAction } from "./app-dialog.js?v=1";
 import { buildGraph, filterGraph, parseRouteQuery, traceDownstream, traceUpstream } from "./hub-graph.js?v=20261225";
-import { renderGraph } from "./hub-render.js?v=20261225";
 import { exportCSV, renderMatrix } from "./hub-matrix.js?v=20261214";
 import { BUFFER_COLOR_SEQUENCE, getDeviceFrontSummary, renderDeviceFront, renderRackOverview } from "./hub-rack.js?v=20261210-v3-11";
 import { createDevicePanelProfileEditor } from "./device-panel-profile.js?v=20261210-v3-1";
@@ -56,9 +55,16 @@ const els = {
   inspectorTitle: byId("insp-title"),
   inspectorSub: byId("insp-sub"),
   inspectorBody: byId("insp-body"),
-  rackPreview: byId("rack-preview"),
   portSearchResult: byId("port-search-result"),
   portSearchResultText: byId("port-search-result-text"),
+  panelStrip: byId("panel-equipment-strip"),
+  panelLayerTabs: byId("panel-layer-tabs"),
+  panelStage: byId("panel-stage"),
+  panelActiveMeta: byId("panel-active-meta"),
+  mainPanelRender: byId("main-panel-render"),
+  mainPanelAssociations: byId("main-panel-associations"),
+  panelBufferModeWrap: byId("panel-buffer-mode-wrap"),
+  panelBufferMode: byId("panel-buffer-mode"),
   route: byId("route-chain"),
   routeReview: byId("route-review"),
   routeReviewCount: byId("route-review-count"),
@@ -137,7 +143,8 @@ let graphControls = null;
 let selectedNodeId = null;
 let routeSteps = [];
 let currentTab = "feeders";
-let viewMode = "physical";
+let panelLayerFilter = "";
+let mainPanelZoom = 1;
 let searchTimer = null;
 let toastTimer = null;
 let importHistory = [];
@@ -1327,11 +1334,12 @@ function renderPortE2EChainCard(node) {
   const termBox = document.createElement("div");
   termBox.className = "e2e-termination-box";
   if (manualRecord) {
-    termBox.textContent = `Terminación de hilo: ${manualRecord.odf?.id || "ODF"} · Bandeja ${manualRecord.odf?.tray || "—"} · Buffer ${manualRecord.odf?.buffer || "—"} · Hilo ${manualRecord.odf?.hilo || "—"} · Feeder ${manualRecord.odf?.feeder || manualRecord.olt?.feeder || "N/A"}`;
+    const zonaText = manualRecord.odf?.zona ? ` · Zona ${manualRecord.odf.zona}` : "";
+    termBox.textContent = `Terminación de hilo: ${manualRecord.odf?.id || "ODF"} · Bandeja ${manualRecord.odf?.tray || "—"} · Buffer ${manualRecord.odf?.buffer || "—"} · Hilo ${manualRecord.odf?.hilo || "—"} · Feeder ${manualRecord.odf?.feeder || manualRecord.olt?.feeder || "N/A"}${zonaText}`;
   } else if (lastHop?.node?.layer === "ODF") {
     termBox.textContent = `Terminación detectada: ${lastHop.node.external_id} · Feeders: ${(lastHop.node.feeders || []).join(", ") || "Sin feeder"}`;
   } else {
-    termBox.textContent = "Terminación ODF/Hilo aún no documentada para este puerto. Puedes cargarla en Trazabilidad.";
+    termBox.textContent = "Terminación ODF/Hilo/Zona aún no documentada para este puerto. Puedes cargarla en Trazabilidad.";
   }
   card.appendChild(termBox);
 
@@ -1340,7 +1348,7 @@ function renderPortE2EChainCard(node) {
   const editBtn = document.createElement("button");
   editBtn.type = "button";
   editBtn.className = "button button-primary";
-  editBtn.textContent = "Cargar / editar datos de este puerto";
+  editBtn.textContent = "Editar ruta y zona en Trazabilidad";
   editBtn.addEventListener("click", () => {
     const oltNum = String(node.external_id || "").match(/\d+/)?.[0] || "2";
     const slotMatch = String(activePort.portKey || activePort.label || "").match(/(\d+)[-:](\d+)/);
@@ -1406,14 +1414,6 @@ function showInspector(node) {
   els.inspectorTitle.textContent = node.external_id;
   els.inspectorSub.textContent = node.label === node.external_id ? "Inventario del hub" : node.label;
   els.inspectorBody.replaceChildren();
-  const focusedPort = focusedPortForNode(node);
-  renderDeviceFront(els.rackPreview, node, {
-    focusedPorts: focusedPort ? [focusedPort] : [],
-    selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
-    tracedPortKeys: tracedPortKeysForNode(node),
-    onPortSelect: handleFrontPortSelect,
-  });
-
   const state = node.anomalies || {};
   const statuses = [];
   if (state.hasDamaged) statuses.push("Puerto dañado");
@@ -1445,9 +1445,11 @@ function showInspector(node) {
   const feeders = node.feeders || [];
   const incoming = sourceGraph.edges.filter(edge => edge.to === node.external_id);
   const outgoing = sourceGraph.edges.filter(edge => edge.from === node.external_id);
+  const nodeZones = getZonesForNode(node);
   const origin = node.meta?.origin || {};
-  detailSection("Conectividad", [
+  detailSection("Conectividad y zonas", [
     ["Feeders asociados", feeders.join(", ") || "No identificados"],
+    ["Zonas asociadas", nodeZones.join(", ") || "Sin zonas asignadas"],
     ["Entradas", incoming.length],
     ["Salidas", outgoing.length],
   ]);
@@ -1606,8 +1608,230 @@ function showRoute(node) {
   }
 }
 
+function getTraceabilityRecordsMap() {
+  if (window.__ftthTraceabilityRecords && Object.keys(window.__ftthTraceabilityRecords).length) {
+    return window.__ftthTraceabilityRecords;
+  }
+  try {
+    const raw = localStorage.getItem(`ftth-traceability:${currentProjectId || "default"}`);
+    const parsed = raw ? JSON.parse(raw) : null;
+    return parsed?.records || {};
+  } catch {
+    return {};
+  }
+}
+
+function getZonesForNode(node) {
+  if (!node) return [];
+  const zones = new Set();
+  const records = Object.values(getTraceabilityRecordsMap());
+  const nodeIdNorm = String(node.external_id || "").toLowerCase();
+  const nodeFeeders = new Set((node.feeders || []).map(f => String(f).toLowerCase()));
+  for (const rec of records) {
+    const zona = String(rec?.odf?.zona || "").trim();
+    if (!zona) continue;
+    const recFeeder = String(rec?.odf?.feeder || rec?.olt?.feeder || "").toLowerCase();
+    const matchesNode = [
+      rec?.olt?.id, rec?.edfa?.device, rec?.chasis?.id, rec?.odf?.id,
+    ].some(v => v && String(v).toLowerCase() === nodeIdNorm);
+    if (matchesNode || (recFeeder && nodeFeeders.has(recFeeder))) {
+      zones.add(zona);
+    }
+  }
+  return [...zones].sort((a, b) => a.localeCompare(b, "es"));
+}
+
+function openNodeInTraceability(node) {
+  if (!node) return;
+  const activePort = routeSelectedPort?.nodeId === node.id ? routeSelectedPort : null;
+  byId("nav-traceability")?.click();
+  if (node.layer === "OLT") {
+    const oltNum = String(node.external_id || "").match(/\d+/)?.[0] || "2";
+    const slotMatch = String(activePort?.portKey || activePort?.label || "").match(/(\d+)[-:](\d+)/);
+    const portKey = slotMatch ? `${oltNum}_${slotMatch[1]}:${slotMatch[2]}` : `${oltNum}_1:1`;
+    window.dispatchEvent(new CustomEvent("ftth-traceability-select-port", {
+      detail: { portKey, mode: "read", tab: "equipos", equipType: "olt", equipInstance: node.external_id },
+    }));
+    return;
+  }
+  const typeMap = { EDFA: "edfa", CHASIS: "chasis", ODF: "odf" };
+  const equipType = typeMap[node.layer] || "olt";
+  window.dispatchEvent(new CustomEvent("ftth-traceability-select-equipment", {
+    detail: { equipType, equipInstance: node.external_id },
+  }));
+}
+
+function renderPanelEquipmentStrip(graph, activeNode) {
+  if (!els.panelStrip) return;
+  const layerButtons = els.panelLayerTabs?.querySelectorAll("[data-panel-layer]") || [];
+  layerButtons.forEach(btn => {
+    btn.classList.toggle("active", btn.dataset.panelLayer === panelLayerFilter);
+  });
+  const pool = panelLayerFilter
+    ? (graph.byLayer[panelLayerFilter] || [])
+    : graph.nodes;
+  const fragment = document.createDocumentFragment();
+  if (!pool.length) {
+    const empty = document.createElement("span");
+    empty.className = "panel-strip-empty";
+    empty.textContent = "Sin equipos en esta capa con los filtros actuales.";
+    fragment.appendChild(empty);
+  } else {
+    for (const item of pool) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      const anomaly = item.anomalies || {};
+      const hasAlert = anomaly.hasDamaged || anomaly.hasVacant || anomaly.hasSegmented || anomaly.darkCount > 0;
+      const isSelected = activeNode?.external_id === item.external_id;
+      const isTraversed = (frontRouteTraversal.nodeIds || []).includes(item.external_id);
+      btn.className = [
+        "panel-equip-chip",
+        `layer-${String(item.layer).toLowerCase()}`,
+        isSelected ? "selected" : "",
+        isTraversed && !isSelected ? "route-linked" : "",
+        hasAlert ? "has-alert" : "",
+      ].filter(Boolean).join(" ");
+      btn.setAttribute("role", "option");
+      btn.setAttribute("aria-selected", String(isSelected));
+      const dot = document.createElement("i");
+      dot.className = "panel-chip-dot";
+      const label = document.createElement("strong");
+      label.textContent = item.external_id;
+      const meta = document.createElement("small");
+      const feederTag = (item.feeders || [])[0];
+      meta.textContent = feederTag ? `${item.layer} · ${feederTag}` : item.layer;
+      btn.append(dot, label, meta);
+      btn.addEventListener("click", () => selectNode(item));
+      fragment.appendChild(btn);
+    }
+  }
+  els.panelStrip.replaceChildren(fragment);
+  els.panelStrip.querySelector(".panel-equip-chip.selected")?.scrollIntoView({
+    behavior: "auto",
+    inline: "nearest",
+    block: "nearest",
+  });
+}
+
+function setMainPanelZoom(value) {
+  mainPanelZoom = Math.min(2.6, Math.max(0.55, Number(value) || 1));
+  const label = byId("btn-zoom-reset");
+  if (label) label.textContent = `${Math.round(mainPanelZoom * 100)}%`;
+  const svg = els.mainPanelRender?.querySelector("svg.rack-front-svg");
+  if (!svg) return;
+  const viewBox = (svg.getAttribute("viewBox") || "0 0 980 360").split(/\s+/).map(Number);
+  const w = viewBox[2] || 980;
+  const h = viewBox[3] || 360;
+  svg.style.width = `${Math.round(w * mainPanelZoom)}px`;
+  svg.style.height = `${Math.round(h * mainPanelZoom)}px`;
+}
+
+function renderMainPanelAssociations(node) {
+  if (!els.mainPanelAssociations) return;
+  if (!node || !sourceGraph) {
+    els.mainPanelAssociations.replaceChildren();
+    return;
+  }
+  const incoming = sourceGraph.edges.filter(edge => edge.to === node.external_id);
+  const outgoing = sourceGraph.edges.filter(edge => edge.from === node.external_id);
+  const upstreamIds = [...new Set(incoming.map(e => e.from))];
+  const downstreamIds = [...new Set(outgoing.map(e => e.to))];
+  const feeders = node.feeders || [];
+  const zones = getZonesForNode(node);
+
+  const mkGroup = (title, items, clickable = false) => {
+    const group = document.createElement("div");
+    group.className = "panel-assoc-group";
+    const cap = document.createElement("small");
+    cap.textContent = title;
+    const list = document.createElement("div");
+    list.className = "panel-assoc-chips";
+    if (!items.length) {
+      const none = document.createElement("span");
+      none.className = "panel-assoc-empty";
+      none.textContent = "—";
+      list.appendChild(none);
+    } else {
+      for (const item of items.slice(0, 12)) {
+        const chip = document.createElement(clickable ? "button" : "span");
+        if (clickable) chip.type = "button";
+        chip.className = `panel-assoc-chip${clickable ? " clickable" : ""}`;
+        chip.textContent = item;
+        if (clickable) {
+          chip.addEventListener("click", () => {
+            const target = sourceGraph.byExternal.get(item);
+            if (target) selectNode(target);
+          });
+        }
+        list.appendChild(chip);
+      }
+      if (items.length > 12) {
+        const more = document.createElement("span");
+        more.className = "panel-assoc-chip";
+        more.textContent = `+${items.length - 12}`;
+        list.appendChild(more);
+      }
+    }
+    group.append(cap, list);
+    return group;
+  };
+
+  els.mainPanelAssociations.replaceChildren(
+    mkGroup("AGUAS ARRIBA", upstreamIds, true),
+    mkGroup("AGUAS ABAJO", downstreamIds, true),
+    mkGroup("FEEDERS", feeders, false),
+    mkGroup("ZONAS ASOCIADAS", zones, false),
+  );
+}
+
+function renderMainPanelStage(node) {
+  if (!els.panelStage || !els.mainPanelRender) return;
+  els.panelStage.classList.toggle("hidden", !node);
+  if (!node) {
+    els.mainPanelRender.replaceChildren();
+    els.panelActiveMeta?.replaceChildren();
+    els.mainPanelAssociations?.replaceChildren();
+    els.panelBufferModeWrap?.classList.add("hidden");
+    return;
+  }
+  els.panelBufferModeWrap?.classList.toggle("hidden", node.layer !== "ODF");
+  const titleEl = document.createElement("strong");
+  titleEl.textContent = `${node.layer} · ${node.external_id}`;
+  const subEl = document.createElement("span");
+  const zones = getZonesForNode(node);
+  subEl.textContent = [
+    node.label !== node.external_id ? node.label : "",
+    (node.feeders || []).length ? `Feeders: ${node.feeders.join(", ")}` : "Sin feeders",
+    zones.length ? `Zonas: ${zones.slice(0, 3).join(", ")}${zones.length > 3 ? ` +${zones.length - 3}` : ""}` : "",
+  ].filter(Boolean).join(" · ");
+  els.panelActiveMeta?.replaceChildren(titleEl, subEl);
+
+  const focusedPort = focusedPortForNode(node);
+  renderDeviceFront(els.mainPanelRender, node, {
+    showBuffers: (els.panelBufferMode?.value || "on") === "on",
+    focusedPorts: focusedPort ? [focusedPort] : [],
+    selectedPortKey: routeSelectedPort?.nodeId === node.id ? routeSelectedPort.portKey : null,
+    tracedPortKeys: tracedPortKeysForNode(node),
+    onPortSelect: handleFrontPortSelect,
+  });
+  setMainPanelZoom(mainPanelZoom);
+  renderMainPanelAssociations(node);
+
+  graphControls = {
+    zoom: delta => setMainPanelZoom(mainPanelZoom + delta),
+    resetZoom: () => setMainPanelZoom(1),
+    fit: () => {
+      const containerWidth = (els.diagram?.clientWidth || 980) - 36;
+      const svg = els.mainPanelRender?.querySelector("svg.rack-front-svg");
+      const baseWidth = Number((svg?.getAttribute("viewBox") || "0 0 980 360").split(/\s+/)[2]) || 980;
+      setMainPanelZoom(Math.min(1.5, Math.max(0.55, containerWidth / baseWidth)));
+    },
+  };
+}
+
 function render() {
   if (!sourceGraph) return;
+  window.__ftthTopologyGraph = sourceGraph;
   const activeFilters = filters();
   const routeActive = hasActiveFilters(activeFilters);
   visibleGraph = filterGraph(sourceGraph, activeFilters);
@@ -1625,39 +1849,33 @@ function render() {
   routeSteps = orderedRouteNodes(visibleGraph);
   if (selectedNodeId && !visibleGraph.byExternal.has(selectedNodeId)) {
     selectedNodeId = null;
-    showInspector(null);
-    showRoute(null);
+  }
+  if (!selectedNodeId && visibleGraph.nodes.length) {
+    const preferredPool = panelLayerFilter
+      ? (visibleGraph.byLayer[panelLayerFilter] || visibleGraph.nodes)
+      : visibleGraph.nodes;
+    selectedNodeId = preferredPool[0]?.external_id || visibleGraph.nodes[0].external_id;
   }
   const node = selectedNodeId ? sourceGraph.byExternal.get(selectedNodeId) : null;
   els.empty.classList.toggle("hidden", visibleGraph.nodes.length > 0);
   els.resultCount.textContent = `${visibleGraph.nodes.length} de ${sourceGraph.nodes.length} equipos · ${visibleGraph.edges.length} enlaces visibles`;
-  els.subtitle.textContent = viewMode === "physical"
-    ? "Vista de equipos y terminaciones por capa"
-    : "Flujo de señal y trazabilidad entre capas";
+  els.subtitle.textContent = node
+    ? `Frontal interactivo de ${node.external_id} (${node.layer}) · trazado E2E por puerto`
+    : "Vista frontal unificada por equipo · trazado puerto a puerto";
   els.diagramHint.textContent = routeActive
     ? visibleGraph.nodes.length
-      ? "Trazado resaltado · selecciona un equipo para revisar sus datos"
+      ? "Filtrado activo · selecciona un equipo o puerto para revisar su ruta"
       : "Sin coincidencias · ajusta los criterios de búsqueda"
-    : "Selecciona un equipo para inspeccionar su ruta";
-  graphControls = renderGraph(els.diagram, visibleGraph, {
-    selected: selectedNodeId,
-    mode: viewMode,
-    routeActive,
-    portFocus: portFocus?.portKey ? {
-      nodeId: portFocus.node.external_id,
-      slot: portFocus.slot,
-      pon: portFocus.pon,
-      label: portFocus.label,
-    } : null,
-    traversedEdgeIds: new Set(frontRouteTraversal.edgeIds),
-    onExpand: async node => { await expandNodeFront(node); },
-    onSelect: selectNode,
-    onZoomChange: zoom => { byId("btn-zoom-reset").textContent = `${Math.round(zoom * 100)}%`; },
-  });
+    : "Haz clic en un puerto del frontal para seguir su ruta óptica y zona";
+  renderPanelEquipmentStrip(visibleGraph, node);
+  renderMainPanelStage(node);
   renderRouteReview(routeActive);
   if (node) {
     showInspector(node);
     showRoute(node);
+  } else {
+    showInspector(null);
+    showRoute(null);
   }
   if (!els.modal.classList.contains("hidden")) renderInventory();
   if (!els.rackModal.classList.contains("hidden")) renderRackView();
@@ -2857,7 +3075,7 @@ diagramPanel.addEventListener("click", event => {
 
 function syncExpandControl() {
   const expanded = document.fullscreenElement === diagramPanel || diagramPanel.classList.contains("expanded");
-  expandButton.title = expanded ? "Restaurar topología" : "Ampliar topología";
+  expandButton.title = expanded ? "Restaurar diagrama de panel" : "Ampliar diagrama de panel";
   expandButton.setAttribute("aria-label", expandButton.title);
   requestAnimationFrame(() => graphControls?.fit());
 }
@@ -3180,6 +3398,63 @@ els.excelImportFile.addEventListener("change", () => {
 });
 els.excelImportApply.addEventListener("click", applySelectedExcel);
 byId("btn-open-device-detail").addEventListener("click", openDeviceDetail);
+byId("btn-panel-open-detail")?.addEventListener("click", openDeviceDetail);
+byId("btn-panel-open-trace")?.addEventListener("click", () => {
+  const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
+  if (node) openNodeInTraceability(node);
+});
+byId("btn-insp-open-trace")?.addEventListener("click", () => {
+  const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
+  if (node) openNodeInTraceability(node);
+});
+els.panelLayerTabs?.addEventListener("click", event => {
+  const btn = event.target.closest("[data-panel-layer]");
+  if (!btn) return;
+  panelLayerFilter = btn.dataset.panelLayer || "";
+  if (selectedNodeId && panelLayerFilter) {
+    const curr = sourceGraph?.byExternal.get(selectedNodeId);
+    if (curr && curr.layer !== panelLayerFilter) selectedNodeId = null;
+  }
+  render();
+});
+els.panelBufferMode?.addEventListener("change", () => {
+  const node = selectedNodeId ? sourceGraph?.byExternal.get(selectedNodeId) : null;
+  if (node) renderMainPanelStage(node);
+});
+els.mainPanelRender?.addEventListener("dblclick", event => {
+  if (!event.target.closest(".front-port-interactive")) openDeviceDetail();
+});
+window.addEventListener("ftth-traceability-updated", () => {
+  if (!sourceGraph) return;
+  const node = selectedNodeId ? sourceGraph.byExternal.get(selectedNodeId) : null;
+  if (node) {
+    renderMainPanelAssociations(node);
+    showInspector(node);
+    showRoute(node);
+  }
+});
+window.addEventListener("ftth-panel-select-equipment", event => {
+  const { externalId, layer, portKey } = event.detail || {};
+  if (!sourceGraph) return;
+  let target = externalId ? sourceGraph.byExternal.get(externalId) : null;
+  if (!target && externalId) {
+    const needle = String(externalId).toLowerCase().replace(/[^a-z0-9]/g, "");
+    target = sourceGraph.nodes.find(n => (
+      (!layer || n.layer === layer)
+      && String(n.external_id).toLowerCase().replace(/[^a-z0-9]/g, "") === needle
+    )) || sourceGraph.nodes.find(n => (
+      (!layer || n.layer === layer)
+      && String(n.external_id).toLowerCase().replace(/[^a-z0-9]/g, "").includes(needle)
+    ));
+  }
+  byId("nav-topology")?.click();
+  if (target) {
+    panelLayerFilter = "";
+    selectedNodeId = target.external_id;
+    if (portKey) routeSelectedPort = { nodeId: target.id, portKey, label: portKey };
+    render();
+  }
+});
 byId("btn-export-route-svg").addEventListener("click", exportRouteSvg);
 byId("btn-export-port-route-svg").addEventListener("click", exportRouteSvg);
 byId("btn-open-port-result").addEventListener("click", () => {
@@ -3188,16 +3463,6 @@ byId("btn-open-port-result").addEventListener("click", () => {
   selectedNodeId = focus.node.external_id;
   render();
   openDeviceDetail();
-});
-els.rackPreview.addEventListener("click", event => {
-  if (!event.target.closest(".front-port-interactive")) openDeviceDetail();
-});
-els.rackPreview.addEventListener("keydown", event => {
-  if (event.target.closest(".front-port-interactive")) return;
-  if (event.key === "Enter" || event.key === " ") {
-    event.preventDefault();
-    openDeviceDetail();
-  }
 });
 els.deviceExpand.addEventListener("click", () => {
   setDeviceExpanded(!els.deviceModalPanel.classList.contains("expanded"));
@@ -3298,22 +3563,6 @@ document.querySelectorAll(".tab-btn").forEach(button => {
     document.querySelectorAll(".tab-btn").forEach(tab => tab.classList.toggle("active", tab === button));
     renderInventory();
   });
-});
-byId("view-physical").addEventListener("click", () => {
-  viewMode = "physical";
-  byId("view-physical").classList.add("selected");
-  byId("view-logical").classList.remove("selected");
-  byId("view-physical").setAttribute("aria-pressed", "true");
-  byId("view-logical").setAttribute("aria-pressed", "false");
-  render();
-});
-byId("view-logical").addEventListener("click", () => {
-  viewMode = "logical";
-  byId("view-logical").classList.add("selected");
-  byId("view-physical").classList.remove("selected");
-  byId("view-logical").setAttribute("aria-pressed", "true");
-  byId("view-physical").setAttribute("aria-pressed", "false");
-  render();
 });
 byId("diagram-scroll").addEventListener("wheel", event => {
   if (!event.ctrlKey && !event.metaKey) return;

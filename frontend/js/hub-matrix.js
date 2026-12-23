@@ -51,12 +51,55 @@ function source(node) {
   return origin.sheet && origin.cell ? `${origin.sheet}!${origin.cell}` : "No indicada";
 }
 
+function zonesForNode(node) {
+  const records = window.__ftthTraceabilityRecords || {};
+  const nodeId = String(node.external_id || "").toLowerCase();
+  const feeders = new Set((node.feeders || []).map(f => String(f).toLowerCase()));
+  const found = new Set();
+  for (const rec of Object.values(records)) {
+    const z = String(rec?.odf?.zona || "").trim();
+    if (!z) continue;
+    const recFeeder = String(rec?.odf?.feeder || rec?.olt?.feeder || "").toLowerCase();
+    const hit = [rec?.olt?.id, rec?.edfa?.device, rec?.chasis?.id, rec?.odf?.id]
+      .some(v => v && String(v).toLowerCase() === nodeId);
+    if (hit || (recFeeder && feeders.has(recFeeder))) found.add(z);
+  }
+  return [...found].sort((a, b) => a.localeCompare(b, "es")).join(", ") || "—";
+}
+
+function linkedNames(graph, node, direction = "out") {
+  const ids = graph.edges
+    .filter(edge => direction === "out" ? edge.from === node.external_id : edge.to === node.external_id)
+    .map(edge => direction === "out" ? edge.to : edge.from);
+  return [...new Set(ids)].join(", ") || "—";
+}
+
 export function renderMatrix(container, graph, tab, onSelect, countElement) {
   if (tab === "feeders") {
-    const rows = graph.feeders.map(feeder => ({
-      values: [feeder.feeder, feeder.buffer, feeder.hilo, feeder.enlace, `${feeder.source_sheet || "—"}!${feeder.source_cell || "—"}`],
-    }));
-    return renderTable(container, ["Feeder", "Buffer", "Hilo", "Destino / enlace", "Origen Excel"], rows, onSelect, countElement);
+    const records = Object.values(window.__ftthTraceabilityRecords || {});
+    const zoneByFeeder = new Map();
+    for (const rec of records) {
+      const f = String(rec?.odf?.feeder || rec?.olt?.feeder || "").trim().toUpperCase();
+      const z = String(rec?.odf?.zona || "").trim();
+      if (f && z) {
+        if (!zoneByFeeder.has(f)) zoneByFeeder.set(f, new Set());
+        zoneByFeeder.get(f).add(z);
+      }
+    }
+    const rows = graph.feeders.map(feeder => {
+      const zSet = zoneByFeeder.get(String(feeder.feeder || "").trim().toUpperCase());
+      return {
+        values: [
+          feeder.feeder,
+          zSet ? [...zSet].join(", ") : "—",
+          feeder.buffer,
+          feeder.hilo,
+          feeder.enlace,
+          `${feeder.source_sheet || "—"}!${feeder.source_cell || "—"}`,
+        ],
+      };
+    });
+    return renderTable(container, ["Feeder", "Zonas", "Buffer", "Hilo", "Destino / enlace", "Origen Excel"], rows, onSelect, countElement);
   }
 
   if (tab === "olts") {
@@ -66,32 +109,31 @@ export function renderMatrix(container, graph, tab, onSelect, countElement) {
         node.external_id,
         (node.meta?.slots || []).join(", "),
         node.meta?.ports?.length || 0,
+        linkedNames(graph, node, "out"),
         (node.feeders || []).join(", "),
+        zonesForNode(node),
         status(node),
         source(node),
       ],
     }));
-    return renderTable(container, ["OLT", "Tarjetas / slots", "Puertos PON", "Feeders", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
+    return renderTable(container, ["OLT", "Tarjetas / slots", "Puertos PON", "EDFA asociados", "Feeders", "Zonas", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
   }
 
   if (tab === "edfas") {
-    const rows = graph.byLayer.EDFA.map(node => {
-      const sourceNames = graph.edges
-        .filter(edge => edge.to === node.external_id)
-        .map(edge => edge.from);
-      return {
-        node,
-        values: [
-          node.external_id,
-          [...new Set(sourceNames)].join(", "),
-          (node.meta?.coms || []).length,
-          (node.feeders || []).join(", "),
-          status(node),
-          source(node),
-        ],
-      };
-    });
-    return renderTable(container, ["EDFA", "OLT de origen", "COM detectados", "Feeders", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
+    const rows = graph.byLayer.EDFA.map(node => ({
+      node,
+      values: [
+        node.external_id,
+        linkedNames(graph, node, "in"),
+        linkedNames(graph, node, "out"),
+        (node.meta?.coms || []).length,
+        (node.feeders || []).join(", "),
+        zonesForNode(node),
+        status(node),
+        source(node),
+      ],
+    }));
+    return renderTable(container, ["EDFA", "OLT origen", "Chasis asociados", "COM", "Feeders", "Zonas", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
   }
 
   if (tab === "chasis") {
@@ -100,13 +142,16 @@ export function renderMatrix(container, graph, tab, onSelect, countElement) {
       values: [
         node.external_id,
         node.meta?.ratio || "",
+        linkedNames(graph, node, "in"),
+        linkedNames(graph, node, "out"),
         node.meta?.inputs?.length || 0,
         node.meta?.outputs?.length || 0,
         (node.feeders || []).join(", "),
+        zonesForNode(node),
         source(node),
       ],
     }));
-    return renderTable(container, ["Chasis", "Splitter", "Entradas", "Salidas", "Feeders", "Origen Excel"], rows, onSelect, countElement);
+    return renderTable(container, ["Chasis", "Splitter", "EDFA origen", "ODF destino", "Entradas", "Salidas", "Feeders", "Zonas", "Origen Excel"], rows, onSelect, countElement);
   }
 
   const rows = graph.byLayer.ODF.map(node => ({
@@ -114,13 +159,15 @@ export function renderMatrix(container, graph, tab, onSelect, countElement) {
     values: [
       node.external_id,
       (node.feeders || []).join(", "),
+      zonesForNode(node),
+      linkedNames(graph, node, "in"),
       node.anomalies?.darkCount || 0,
       node.meta?.rows?.length || 0,
       status(node),
       source(node),
     ],
   }));
-  return renderTable(container, ["ODF", "Feeder / zona", "Hilos oscuros", "Filas", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
+  return renderTable(container, ["ODF", "Feeder", "Zonas", "Chasis origen", "Hilos oscuros", "Filas", "Estado en Excel", "Origen Excel"], rows, onSelect, countElement);
 }
 
 function csvCell(value) {

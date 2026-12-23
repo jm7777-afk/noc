@@ -70,7 +70,7 @@ app.add_middleware(
 def port_change_snapshot(port):
     return {
         key: port.get(key)
-        for key in ("status", "state", "alias", "notes", "buffer", "hilo", "location")
+        for key in ("status", "state", "alias", "notes", "zona", "buffer", "hilo", "location")
     }
 
 
@@ -472,8 +472,9 @@ async def bulk_update_node_ports(
     if not node:
         raise HTTPException(404, "Equipment not found in this NOC")
     alias_prefix = payload.alias_prefix.strip() if payload.alias_prefix else ""
-    if payload.status is None and not alias_prefix and payload.buffer is None and payload.hilo is None:
-        raise HTTPException(422, "Select a status, alias prefix, buffer, or hilo color to apply")
+    zona_value = payload.zona.strip() if payload.zona is not None else None
+    if payload.status is None and not alias_prefix and zona_value is None and payload.buffer is None and payload.hilo is None:
+        raise HTTPException(422, "Select a status, alias prefix, zona, buffer, or hilo color to apply")
     if (payload.buffer is not None or payload.hilo is not None) and node.layer != "ODF":
         raise HTTPException(422, "Buffer colors can only be assigned to ODF ports")
 
@@ -497,6 +498,7 @@ async def bulk_update_node_ports(
             "status": payload.status or current["status"],
             "alias": f"{alias_prefix} {index}" if alias_prefix else current["alias"],
             "notes": current["notes"],
+            "zona": zona_value if zona_value is not None else current.get("zona", ""),
         }
         if payload.buffer is not None:
             override["buffer"] = payload.buffer
@@ -556,6 +558,7 @@ async def update_node_port(
     override = payload.model_dump()
     override["alias"] = override["alias"].strip()
     override["notes"] = override["notes"].strip()
+    override["zona"] = override.get("zona", "").strip()
     overrides[port_key] = override
     meta["port_overrides"] = overrides
     node.meta = meta
@@ -1258,20 +1261,57 @@ async def sync_traceability_from_topology(project_id: str, db: AsyncSession = De
         feeder_val = (node.feeders or [None])[0] or ((first_odf.feeders or [None])[0] if first_odf else None) or ""
 
         for port_entry in ports:
-            raw_label = port_entry if isinstance(port_entry, str) else (port_entry.get("label") or port_entry.get("port_key") or "")
-            if ":" in raw_label:
-                slot_part, pon_part = raw_label.split(":", 1)
-                slot = "".join(ch for ch in slot_part if ch.isdigit()) or "1"
-                pon = "".join(ch for ch in pon_part if ch.isdigit()) or "1"
+            if isinstance(port_entry, dict):
+                raw_slot = str(port_entry.get("slot") or "").strip()
+                raw_pon = str(port_entry.get("pon") or port_entry.get("port") or "").strip()
+                port_feeders = port_entry.get("feeders") or []
+                port_feeder_val = port_feeders[0] if port_feeders else feeder_val
+                if raw_slot or raw_pon:
+                    slot = "".join(ch for ch in raw_slot if ch.isdigit()) or "1"
+                    pon = "".join(ch for ch in raw_pon if ch.isdigit()) or "1"
+                else:
+                    raw_label = port_entry.get("label") or port_entry.get("port_key") or ""
+                    if ":" in raw_label:
+                        slot_part, pon_part = raw_label.split(":", 1)
+                        slot = "".join(ch for ch in slot_part if ch.isdigit()) or "1"
+                        pon = "".join(ch for ch in pon_part if ch.isdigit()) or "1"
+                    else:
+                        slot, pon = "1", "".join(ch for ch in raw_label if ch.isdigit()) or "1"
             else:
-                slot, pon = "1", "".join(ch for ch in raw_label if ch.isdigit()) or "1"
+                raw_label = str(port_entry or "")
+                port_feeder_val = feeder_val
+                if ":" in raw_label:
+                    slot_part, pon_part = raw_label.split(":", 1)
+                    slot = "".join(ch for ch in slot_part if ch.isdigit()) or "1"
+                    pon = "".join(ch for ch in pon_part if ch.isdigit()) or "1"
+                else:
+                    slot, pon = "1", "".join(ch for ch in raw_label if ch.isdigit()) or "1"
             port_key = f"{olt_num}_{slot}:{pon}"
             if port_key in existing_map:
                 continue
-            olt_data = {"id": node.external_id, "slot": slot, "pon": pon, "feeder": feeder_val}
-            edfa_data = {"device": first_edfa.external_id if first_edfa else "", "com": ((first_edfa.meta or {}).get("coms") or [""])[0] if first_edfa else ""}
-            chasis_data = {"id": first_chasis.external_id if first_chasis else "", "splitter": "1:4" if first_chasis else "", "output": "", "tube": ""}
-            odf_data = {"id": first_odf.external_id if first_odf else "", "tray": "", "buffer": "", "hilo": "", "feeder": feeder_val}
+            olt_data = {"id": node.external_id, "slot": slot, "pon": pon, "feeder": port_feeder_val}
+            edfa_data = {
+                "device": first_edfa.external_id if first_edfa else "",
+                "com": ((first_edfa.meta or {}).get("coms") or [""])[0] if first_edfa else "",
+            }
+            chasis_data = {
+                "id": first_chasis.external_id if first_chasis else "",
+                "splitter": ((first_chasis.meta or {}).get("ratio") or "1:4") if first_chasis else "",
+                "output": ((first_chasis.meta or {}).get("outputs") or [""])[0] if first_chasis else "",
+                "tube": "",
+            }
+            zona_val = ""
+            if first_odf:
+                odf_meta = first_odf.meta or {}
+                zona_val = odf_meta.get("zona") or (odf_meta.get("technical") or {}).get("zona") or ""
+            odf_data = {
+                "id": first_odf.external_id if first_odf else "",
+                "tray": "",
+                "buffer": "",
+                "hilo": "",
+                "feeder": port_feeder_val,
+                "zona": zona_val,
+            }
             status = _compute_traceability_status(olt_data, edfa_data, chasis_data, odf_data)
             db.add(TraceabilityRoute(
                 project_id=project_id,

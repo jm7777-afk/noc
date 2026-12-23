@@ -99,6 +99,7 @@ class NodePortUpdate(BaseModel):
     ] = "unknown"
     alias: str = Field(default="", max_length=120)
     notes: str = Field(default="", max_length=500)
+    zona: str = Field(default="", max_length=120)
     buffer: Literal[
         "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
         "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",
@@ -122,6 +123,7 @@ class NodePortsBulkUpdate(BaseModel):
         "dark", "in_service", "out_of_service",
     ] | None = None
     alias_prefix: str | None = Field(default=None, max_length=80)
+    zona: str | None = Field(default=None, max_length=120)
     buffer: Literal[
         "AZUL", "NARANJA", "VERDE", "MARRON", "MORA", "GRIS", "BLANCO",
         "ROJO", "NEGRO", "AMARILLO", "VIOLETA", "ROSA", "AGUA",

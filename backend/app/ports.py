@@ -152,6 +152,7 @@ def list_node_ports(node):
             "state": configured_state if configured_state != "unknown" else port.get("source_state", "unknown"),
             "alias": override.get("alias", ""),
             "notes": override.get("notes", ""),
+            "zona": override.get("zona", ""),
             "location": port.get("location") or f"{node.external_id} · {port['label']}",
         }
         if "buffer" not in result:
